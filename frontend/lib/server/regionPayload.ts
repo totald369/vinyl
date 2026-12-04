@@ -3,7 +3,7 @@
  *
  * 변경 전: /regions/[...slug]/page.tsx 가 Suspense fallback 만 렌더 → 클라이언트가
  *          마운트 후 /api/stores?regionPath=... 를 fetch (round-trip 1회).
- * 변경 후: server component 가 storeIndex 를 직접 사용해 첫 페이지 데이터를 빌드,
+ * 변경 후: server component 가 지역별 빌드 인덱스를 직접 사용해 첫 페이지 데이터를 빌드,
  *          RegionStoreListClient 에 props 로 inject.
  *          - 첫 페인트에 데이터 포함 (CSR fetch 1회 + spinner 시간 제거)
  *          - revalidate=600 (ISR) 으로 같은 페이지 재방문 시 origin 도달 0
@@ -13,7 +13,7 @@
 import type { ResolvedRegionLeaf } from "@/lib/koreaRegions";
 import { leafToRegionPath } from "@/lib/koreaRegions";
 import type { StoreData } from "@/lib/storeData";
-import { getRegionPathBucket, getStoreSearchIndexes } from "@/lib/server/storeIndex";
+import { getRegionStores } from "@/lib/server/storeArtifactReader";
 import {
   matchesProductFilter,
   toListStore,
@@ -45,9 +45,9 @@ export function buildRegionInitialPayload(
   leaf: ResolvedRegionLeaf,
   category: ProductFilter
 ): RegionInitialPayload {
-  let idx: ReturnType<typeof getStoreSearchIndexes>;
+  let pathBucket: StoreData[];
   try {
-    idx = getStoreSearchIndexes();
+    pathBucket = getRegionStores(leafToRegionPath(leaf), leaf.needles);
   } catch {
     return {
       mode: "region",
@@ -59,9 +59,6 @@ export function buildRegionInitialPayload(
       stores: []
     };
   }
-
-  const regionPathKey = leafToRegionPath(leaf);
-  const pathBucket = getRegionPathBucket(idx, regionPathKey, leaf.needles);
 
   const candidates: StoreData[] = [];
   for (const s of pathBucket) {

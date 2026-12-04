@@ -1,6 +1,6 @@
 import "./globals.css";
 import type { Metadata } from "next";
-import dynamic from "next/dynamic";
+import ClientWebVitalsReporter from "@/components/ClientWebVitalsReporter";
 import { pretendard } from "@/app/pretendard";
 import ChunkLoadRecovery from "@/components/ChunkLoadRecovery";
 import ConditionalKakaoMapSdk from "@/components/ConditionalKakaoMapSdk";
@@ -8,9 +8,6 @@ import { ClientProductionAnalytics } from "@/components/ClientProductionAnalytic
 import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
 import GlobalSeoNav from "@/components/GlobalSeoNav";
 
-const WebVitalsReporter = dynamic(() => import("@/components/WebVitalsReporter"), {
-  ssr: false
-});
 import { SITE_URL } from "@/lib/site";
 import {
   DEFAULT_OG_IMAGE_ALT,
@@ -100,7 +97,7 @@ export default function RootLayout({
       </head>
       <body className={`${pretendard.className} font-sans antialiased`} suppressHydrationWarning>
         <ChunkLoadRecovery />
-        <WebVitalsReporter />
+      <ClientWebVitalsReporter />
         <ConditionalKakaoMapSdk appKey={kakaoAppKey} />
         <ClientProductionAnalytics loadScripts={isProd} />
         {children}

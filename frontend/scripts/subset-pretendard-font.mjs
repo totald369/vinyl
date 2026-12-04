@@ -8,7 +8,7 @@
  * 필요: pip install fonttools brotli
  * 실행: node scripts/subset-pretendard-font.mjs
  */
-import { execSync } from "node:child_process";
+import { execSync, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,6 +53,11 @@ function main() {
 
   const kb = (fs.statSync(out).size / 1024).toFixed(0);
   console.log(`[subset-pretendard] wrote ${out} (${kb} KiB)`);
+
+  // Refresh the browser-facing Unicode subsets whenever the source font changes.
+  execFileSync("python3", [path.join(root, "scripts/generate-pretendard-subsets.py")], {
+    stdio: "inherit"
+  });
 }
 
 main();

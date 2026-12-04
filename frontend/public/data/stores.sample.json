@@ -388142,9 +388142,9 @@
     "address": "서울특별시 마포구 마포대로 109 (공덕동)",
     "businessStatus": "영업",
     "hasTrashBag": true,
-    "hasSpecialBag": true,
+    "hasSpecialBag": false,
     "hasLargeWasteSticker": false,
-    "adminVerified": true,
+    "adminVerified": false,
     "dataReferenceDate": "2026-04-02",
     "shortCode": "oeXfUE"
   },
@@ -812932,21 +812932,6 @@
     "adminVerified": false,
     "dataReferenceDate": "2013-04-02",
     "shortCode": "srz3fi"
-  },
-  {
-    "id": "report:1f55340f-dc05-4b82-a8a2-12a5f8044235",
-    "name": "송산사지",
-    "lat": 37.7475100286069,
-    "lng": 127.109974995626,
-    "roadAddress": "경기 의정부시 민락로 296",
-    "address": "292호",
-    "businessStatus": "영업",
-    "hasTrashBag": true,
-    "hasSpecialBag": false,
-    "hasLargeWasteSticker": false,
-    "adminVerified": false,
-    "dataReferenceDate": "2026-04-07",
-    "shortCode": "DKoxfg"
   },
   {
     "id": "54376",

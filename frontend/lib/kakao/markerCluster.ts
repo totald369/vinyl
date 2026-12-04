@@ -7,7 +7,9 @@ export type MarkerClustererLike = {
   redraw?: () => void;
 };
 
-export const CLUSTER_MIN_MARKERS = 80;
+export const CLUSTER_MIN_MARKERS = 2;
+/** Kakao levels increase when zooming out; initial level 5 remains individual. */
+export const MAP_CLUSTER_MIN_LEVEL = 7;
 
 type ClustererCtor = new (opts: Record<string, unknown>) => MarkerClustererLike;
 
@@ -26,7 +28,7 @@ type SyncOptions = {
 };
 
 /**
- * 마커 수가 많을 때 MarkerClusterer로 묶고, 적을 때는 지도에 직접 올린다.
+ * minLevel 이상에서 가까운 마커를 묶고, 확대하면 SDK가 개별 마커로 복원한다.
  * clusterer 라이브러리 미로드 시 개별 Marker.setMap(map) 폴백.
  */
 export function syncMarkersWithClusterer(
@@ -36,13 +38,12 @@ export function syncMarkersWithClusterer(
   useCluster: boolean,
   options: SyncOptions = {}
 ): void {
-  const minLevel = options.minLevel ?? 7;
+  const minLevel = options.minLevel ?? MAP_CLUSTER_MIN_LEVEL;
   const gridSize = options.gridSize ?? 50;
 
   if (!useCluster || markers.length < CLUSTER_MIN_MARKERS) {
     clustererRef.current?.clear?.();
     clustererRef.current?.setMap?.(null);
-    clustererRef.current = null;
     for (const marker of markers) {
       marker.setMap(map);
     }
@@ -53,7 +54,6 @@ export function syncMarkersWithClusterer(
   if (!ClustererCtor) {
     clustererRef.current?.clear?.();
     clustererRef.current?.setMap?.(null);
-    clustererRef.current = null;
     for (const marker of markers) {
       marker.setMap(map);
     }
@@ -70,14 +70,28 @@ export function syncMarkersWithClusterer(
       averageCenter: true,
       minLevel,
       gridSize,
-      disableClickZoom: true,
+      disableClickZoom: false,
+      styles: [{
+        width: "44px",
+        height: "44px",
+        background: "#2D74FF",
+        border: "2px solid #fff",
+        borderRadius: "50%",
+        boxSizing: "border-box",
+        color: "#fff",
+        textAlign: "center",
+        lineHeight: "40px",
+        fontSize: "14px",
+        fontWeight: "700",
+        boxShadow: "0 2px 6px rgba(0,0,0,0.2)"
+      }],
       minClusterSize: 2,
       markers: []
     });
   }
 
   clustererRef.current.clear?.();
-  clustererRef.current.addMarkers?.(markers);
   clustererRef.current.setMap?.(map);
+  clustererRef.current.addMarkers?.(markers, true);
   clustererRef.current.redraw?.();
 }

@@ -1,19 +1,15 @@
 "use client";
 
 /**
- * 매장 목록 패칭 훅 (/api/stores 연동).
- *
- * 변경 전: 같은 URL도 매번 로딩 스피너 + 전량 fetch, 지도 이동 시 요청 폭주.
- * 변경 후: 동일 쿼리키 60초 LRU + in-flight 디듀프 + AbortController로 교체,
- *          캐시 히트 시 즉시 렌더 후 백그라운드 SWR 갱신,
- *          반경 모드만 지도 중심 200ms 디바운스로 idle 후 트리거 감소.
- * 측정: Network 탭 요청 수·중복률, 검색/지도 이동 후 목록 표시까지 시간(ms),
- *       sortedStores에서 불필요한 haversine 재계산 제거 시 메인 스레드 시간.
+ * Store lists use complete API responses cached for 60 seconds.
+ * Identical pending requests share one fetch; obsolete consumers ignore the result.
+ * The partial SSR list only seeds the UI, so the first full API request is preserved.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { expandProvinceAliasesForSearch } from "@/lib/koreaProvinceAliases";
 import { parseSearchTokens, precomputeHangulTokens, textMatchesAllTokens } from "@/lib/searchTokens";
 import type { StoreData } from "@/lib/storeData";
+import { storeRequestCache, type StoresPayload } from "@/lib/storeRequestCache";
 import { perfTimeEnd, perfTimeStart } from "@/lib/perfMarks";
 import { DEFAULT_REGION, LatLng } from "@/lib/types";
 
@@ -63,47 +59,6 @@ function useDebounced<T>(value: T, ms: number): T {
   return ms <= 0 ? value : d;
 }
 
-type CachedPayload = {
-  stores: StoreData[];
-  total?: number;
-  hasMore?: boolean;
-};
-
-type FlightEntry = {
-  ts: number;
-  data?: CachedPayload;
-  promise?: Promise<CachedPayload>;
-};
-
-const CACHE_TTL_MS = 60_000;
-const MAX_CACHE_KEYS = 64;
-const flightCache = new Map<string, FlightEntry>();
-
-function touchCache(key: string, e: FlightEntry) {
-  flightCache.delete(key);
-  flightCache.set(key, e);
-  while (flightCache.size > MAX_CACHE_KEYS) {
-    const first = flightCache.keys().next().value as string | undefined;
-    if (first === undefined) break;
-    flightCache.delete(first);
-  }
-}
-
-async function fetchStoresPayload(url: string, signal: AbortSignal): Promise<CachedPayload> {
-  const res = await fetch(url, { signal });
-  if (!res.ok) throw new Error(`매장 데이터를 불러오지 못했습니다 (${res.status})`);
-  const data = (await res.json()) as {
-    stores: StoreData[];
-    total?: number;
-    hasMore?: boolean;
-  };
-  return {
-    stores: Array.isArray(data.stores) ? data.stores : [],
-    total: typeof data.total === "number" ? data.total : undefined,
-    hasMore: typeof data.hasMore === "boolean" ? data.hasMore : undefined
-  };
-}
-
 function coordsMatch(a: LatLng, b: LatLng, eps = 1e-5): boolean {
   return Math.abs(a.lat - b.lat) < eps && Math.abs(a.lng - b.lng) < eps;
 }
@@ -131,10 +86,10 @@ export function useStores(
     () => (Array.isArray(initialStoresProp) ? initialStoresProp : []),
     [initialStoresProp]
   );
-  const hasInitialServerStoresRef = useRef(initialFromServer.length > 0);
   const [stores, setStores] = useState<StoreData[]>(initialFromServer);
   /** 백그라운드 refetch 시 loading=true 로 마커·리스트를 비우지 않기 위함 */
   const storesCountRef = useRef(initialFromServer.length);
+  storesCountRef.current = stores.length;
   const [selectedStore, setSelectedStore] = useState<StoreData | null>(null);
   const [loading, setLoading] = useState(initialFromServer.length === 0);
   const [error, setError] = useState<string | null>(null);
@@ -142,7 +97,7 @@ export function useStores(
   const [searchHasMore, setSearchHasMore] = useState(false);
   const [searchLoadingMore, setSearchLoadingMore] = useState(false);
   const searchFetchGen = useRef(0);
-  const mainAbortRef = useRef<AbortController | null>(null);
+  const moreRequestRef = useRef<{ generation: number; url: string } | null>(null);
 
   const searchQuery = options?.searchQuery ?? "";
   const debouncedSearch = useDebounced(searchQuery.trim(), 320);
@@ -222,145 +177,71 @@ export function useStores(
   ]);
 
   useEffect(() => {
-    mainAbortRef.current?.abort();
-    const ac = new AbortController();
-    mainAbortRef.current = ac;
-
+    let active = true;
     const gen = ++searchFetchGen.current;
+    moreRequestRef.current = null;
     setError(null);
     setSearchLoadingMore(false);
-    if (debouncedSearch) {
-      setSearchTotal(0);
-      setSearchHasMore(false);
-    } else {
-      setSearchTotal(0);
-      setSearchHasMore(false);
-    }
+    setSearchTotal(0);
+    setSearchHasMore(false);
 
-    /**
-     * 서버 prefetch 결과가 있는 첫 실행에서는 SWR 처럼 화면을 비우지 않고 백그라운드 갱신만 수행.
-     * (한 번만 적용되면 충분 — flag down)
-     */
-    const useServerInitialThisRun = hasInitialServerStoresRef.current;
-    hasInitialServerStoresRef.current = false;
-
-    const url = listUrl;
-    const perfLabel = `[perf] stores-list:${fetchDepsKey}`;
+    const perfLabel = `[perf] stores-list:${fetchDepsKey}:${gen}`;
     perfTimeStart(perfLabel);
-
-    const applyPayload = (payload: CachedPayload, g: number) => {
-      if (g !== searchFetchGen.current) return;
-      const rows = payload.stores;
-      storesCountRef.current = rows.length;
+    let timing = true;
+    const finishTiming = () => {
+      if (!timing) return;
+      timing = false;
+      perfTimeEnd(perfLabel);
+    };
+    const applyPayload = (payload: StoresPayload) => {
+      if (!active || gen !== searchFetchGen.current) return;
+      storesCountRef.current = payload.stores.length;
+      setStores(payload.stores);
       if (debouncedSearch) {
-        setStores(rows);
-        setSearchTotal(typeof payload.total === "number" ? payload.total : rows.length);
+        setSearchTotal(typeof payload.total === "number" ? payload.total : payload.stores.length);
         setSearchHasMore(Boolean(payload.hasMore));
-      } else {
-        setStores(rows);
       }
+      setLoading(false);
     };
 
-    const now = Date.now();
-    const entry = flightCache.get(url);
-    const fresh = entry?.data && now - entry.ts < CACHE_TTL_MS;
-
-    /** 캐시 히트: 로딩 플래그 생략 가능 — 체감 FCP·리스트 표시 지연 감소 */
-    if (fresh && entry!.data) {
-      touchCache(url, entry!);
-      applyPayload(entry!.data, gen);
-      setLoading(false);
-
-      const bg = new AbortController();
-      void fetchStoresPayload(url, bg.signal)
+    const cached = storeRequestCache.peek(listUrl);
+    if (cached !== undefined) {
+      applyPayload(cached);
+      finishTiming();
+    } else {
+      // SSR's initial 60 rows are a partial UI preview, never a complete cache entry.
+      // Keep them visible while the first request retrieves the full nearby list.
+      setLoading(storesCountRef.current === 0);
+      void storeRequestCache.request(listUrl)
         .then((payload) => {
-          if (gen !== searchFetchGen.current) return;
-          touchCache(url, { ts: Date.now(), data: payload });
-          applyPayload(payload, gen);
-          perfTimeEnd(perfLabel);
+          applyPayload(payload);
         })
-        .catch(() => {
-          perfTimeEnd(perfLabel);
-        });
-
-      return () => {
-        ac.abort();
-        bg.abort();
-      };
-    }
-
-    /** in-flight 디듀프: 동일 URL 동시 요청 합류 → 네트워크 경합 감소 */
-    if (entry?.promise && !entry.data) {
-      setLoading(true);
-      entry.promise
-        .then((payload) => {
-          if (gen !== searchFetchGen.current) return;
-          applyPayload(payload, gen);
-          setLoading(false);
-          perfTimeEnd(perfLabel);
-        })
-        .catch((e) => {
-          if ((e as Error)?.name === "AbortError") return;
-          if (gen !== searchFetchGen.current) return;
-          setError(e instanceof Error ? e.message : "데이터 로드 오류");
+        .catch((error: unknown) => {
+          if (!active || gen !== searchFetchGen.current) return;
+          setError(error instanceof Error ? error.message : "데이터 로드 오류");
+          storesCountRef.current = 0;
           setStores([]);
           setSearchTotal(0);
           setSearchHasMore(false);
           setLoading(false);
-          perfTimeEnd(perfLabel);
-        });
-      return () => ac.abort();
+        })
+        .finally(finishTiming);
     }
-
-    /** 화면에 이미 매장이 있으면 SWR — loading 으로 마커·리스트 숨기지 않음 */
-    if (!useServerInitialThisRun && storesCountRef.current === 0) {
-      setLoading(true);
-    }
-
-    const p = fetchStoresPayload(url, ac.signal)
-      .then((payload) => {
-        touchCache(url, { ts: Date.now(), data: payload });
-        return payload;
-      })
-      .catch((e) => {
-        flightCache.delete(url);
-        throw e;
-      });
-
-    touchCache(url, { ts: 0, promise: p });
-
-    p.then((payload) => {
-      touchCache(url, { ts: Date.now(), data: payload, promise: undefined });
-      if (gen !== searchFetchGen.current) return;
-      applyPayload(payload, gen);
-      setLoading(false);
-      perfTimeEnd(perfLabel);
-    }).catch((e) => {
-      if ((e as Error)?.name === "AbortError") return;
-      if (gen !== searchFetchGen.current) return;
-      setError(e instanceof Error ? e.message : "데이터 로드 오류");
-      setStores([]);
-      setSearchTotal(0);
-      setSearchHasMore(false);
-      setLoading(false);
-      perfTimeEnd(perfLabel);
-    });
 
     return () => {
-      ac.abort();
+      active = false;
+      // This invalidates both the list and its pagination, without cancelling a shared fetch.
+      if (searchFetchGen.current === gen) searchFetchGen.current++;
+      if (moreRequestRef.current?.generation === gen) moreRequestRef.current = null;
+      finishTiming();
     };
   }, [fetchDepsKey, listUrl, debouncedSearch]);
 
   const loadMoreSearchStores = useCallback(async () => {
-    if (districtSlug) return;
-    if (!debouncedSearch.trim()) return;
-    if (searchLoadingMore || !searchHasMore) return;
+    if (districtSlug || !debouncedSearch.trim() || !searchHasMore) return;
+    if (searchLoadingMore || moreRequestRef.current !== null) return;
 
     const gen = searchFetchGen.current;
-    setSearchLoadingMore(true);
-    const moreLabel = `[perf] stores-search-more:${stores.length}`;
-    perfTimeStart(moreLabel);
-
     const params = new URLSearchParams();
     params.set("lat", String(fetchCenter.lat));
     params.set("lng", String(fetchCenter.lng));
@@ -368,37 +249,40 @@ export function useStores(
     params.set("offset", String(stores.length));
     params.set("limit", String(SEARCH_PAGE_SIZE));
     params.set("filter", options?.activeFilter ?? "payBag");
+    const url = `/api/stores?${params.toString()}`;
+    // Ref locking is synchronous, so two scroll callbacks cannot append the same page twice.
+    const request = { generation: gen, url };
+    moreRequestRef.current = request;
+    setSearchLoadingMore(true);
+    const moreLabel = `[perf] stores-search-more:${url}:${gen}`;
+    perfTimeStart(moreLabel);
 
     try {
-      const res = await fetch(`/api/stores?${params.toString()}`);
-      if (!res.ok) throw new Error(`매장 데이터를 불러오지 못했습니다 (${res.status})`);
-      const data = (await res.json()) as {
-        stores: StoreData[];
-        mode?: string;
-        hasMore?: boolean;
-      };
-      if (gen !== searchFetchGen.current) return;
-      const rows = Array.isArray(data.stores) ? data.stores : [];
+      const data = await storeRequestCache.request(url);
+      if (gen !== searchFetchGen.current || moreRequestRef.current !== request) return;
       setStores((prev) => {
+        if (gen !== searchFetchGen.current) return prev;
         const seen = new Set(prev.map((s) => s.id));
         const merged = [...prev];
-        for (const s of rows) {
-          if (!seen.has(s.id)) {
-            seen.add(s.id);
-            merged.push(s);
+        for (const store of data.stores) {
+          if (!seen.has(store.id)) {
+            seen.add(store.id);
+            merged.push(store);
           }
         }
         return merged;
       });
       setSearchHasMore(Boolean(data.hasMore));
     } catch {
-      if (gen === searchFetchGen.current) {
+      if (gen === searchFetchGen.current && moreRequestRef.current === request) {
         setSearchHasMore(false);
       }
     } finally {
       perfTimeEnd(moreLabel);
-      if (gen === searchFetchGen.current) {
-        setSearchLoadingMore(false);
+      // An older request must not release a newer query's pagination lock.
+      if (moreRequestRef.current === request) {
+        moreRequestRef.current = null;
+        if (gen === searchFetchGen.current) setSearchLoadingMore(false);
       }
     }
   }, [

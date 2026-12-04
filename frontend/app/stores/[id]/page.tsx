@@ -14,19 +14,21 @@ import { storeSeoMetadata } from "@/lib/storePageMetadata";
 export const revalidate = 86400;
 
 type Props = {
-  params: { id: string };
+  params: Promise<{ id: string }>;
 };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const store = getMergedStoreById(params.id);
+  const resolvedParams = await params;
+  const store = getMergedStoreById(resolvedParams.id);
   if (!store) {
     return { title: { absolute: SITE_BRAND_KO } };
   }
-  return storeSeoMetadata(store, { path: `/stores/${params.id}` });
+  return storeSeoMetadata(store, { path: `/stores/${resolvedParams.id}` });
 }
 
-export default function StoreDetailPage({ params }: Props) {
-  const store = getMergedStoreById(params.id);
+export default async function StoreDetailPage({ params }: Props) {
+  const resolvedParams = await params;
+  const store = getMergedStoreById(resolvedParams.id);
 
   if (!store) {
     notFound();

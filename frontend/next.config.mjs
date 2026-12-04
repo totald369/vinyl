@@ -1,7 +1,18 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  typedRoutes: true,
+  // Dynamic fs paths must be included in serverless functions as well as local builds.
+  outputFileTracingIncludes: {
+    "/": ["./data/store-index/**/*"],
+    "/api/stores": ["./data/store-index/**/*"],
+      "/api/stores/*/purchase-feedback": ["./data/store-index/**/*"],
+      "/stores": ["./data/store-index/**/*"],
+    "/stores/*": ["./data/store-index/**/*"],
+    "/s/*": ["./data/store-index/**/*"],
+    "/regions/*": ["./data/store-index/**/*"],
+    "/*-trashbag": ["./data/store-index/**/*"]
+  },
   experimental: {
-    typedRoutes: true,
     /**
      * critters: critical CSS 를 HTML 에 인라인, 나머지 CSS 는 media=print onload 로 비동기화
      * → 동일 출처 CSS 청크(73441959… 0.9KiB 등) 렌더링 차단 완화.

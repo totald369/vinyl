@@ -12,12 +12,13 @@
 import fs from "fs";
 import path from "path";
 
+import { buildStoreArtifacts } from "../lib/buildStoreArtifacts";
 import { buildRegionSeoSummaryFile } from "../lib/buildRegionSeoSummaries";
 import type { RawStoreRow } from "../lib/storeData";
 import { mergeStoreSources } from "../lib/storeData";
 import { REGION_SEO_SUMMARY_FILE } from "../lib/regionSeoSummary";
 import { STORE_DATA_JSON_FILES } from "../lib/storeDataSourceFiles";
-import type { RawReportRow } from "../lib/reportStores";
+import { readApprovedReports } from "../lib/readApprovedReports";
 import { syncReportActivitiesFromRows } from "../lib/activityFeedWriter";
 
 const DATA_DIR = path.join(process.cwd(), "public", "data");
@@ -38,7 +39,7 @@ function readJsonArray<T>(file: string): T[] {
 function main() {
   const startedAt = Date.now();
 
-  const reportRows = readJsonArray<RawReportRow>("reports_rows.json");
+  const reportRows = readApprovedReports();
   const storeSources = STORE_DATA_JSON_FILES.map((file) =>
     readJsonArray<RawStoreRow>(file)
   );
@@ -48,6 +49,7 @@ function main() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
   fs.writeFileSync(OUT_FILE, JSON.stringify(merged), "utf8");
+  buildStoreArtifacts(merged);
 
   const regionSummaries = buildRegionSeoSummaryFile(merged);
   fs.writeFileSync(REGION_SUMMARY_FILE, JSON.stringify(regionSummaries), "utf8");

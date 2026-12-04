@@ -129,3 +129,17 @@ frontend/public/data/_region_seo_summary.json
 
 # Editor (local)
 .vscode/
+
+# Build-time server-only store tiles and lookup indexes
+frontend/data/store-index/
+
+# Private report exports, reviewer notes and local secrets must never be published.
+**/.private/
+**/reports_rows*.json
+**/reports_rows*.csv
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example

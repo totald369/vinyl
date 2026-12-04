@@ -22,13 +22,14 @@ export function generateStaticParams(): { slug: DistrictTrashbagSlug }[] {
   return DISTRICT_TRASHBAG_PAGES.map((d) => ({ slug: d.slug }));
 }
 
-type PageProps = { params: { slug: string } };
+type PageProps = { params: Promise<{ slug: string }> };
 
-export function generateMetadata({ params }: PageProps): Metadata {
-  if (!isDistrictTrashbagSlug(params.slug)) {
+export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
+  const resolvedParams = await params;
+  if (!isDistrictTrashbagSlug(resolvedParams.slug)) {
     return {};
   }
-  const cfg = getDistrictTrashbagConfig(params.slug)!;
+  const cfg = getDistrictTrashbagConfig(resolvedParams.slug)!;
   const path = `/${cfg.slug}`;
   return buildDistrictTrashbagMetadata({
     labelGu: cfg.labelGu,
@@ -37,12 +38,13 @@ export function generateMetadata({ params }: PageProps): Metadata {
   });
 }
 
-export default function DistrictTrashbagPage({ params }: PageProps) {
-  if (!isDistrictTrashbagSlug(params.slug)) {
+export default async function DistrictTrashbagPage({ params }: PageProps) {
+  const resolvedParams = await params;
+  if (!isDistrictTrashbagSlug(resolvedParams.slug)) {
     notFound();
   }
 
-  const cfg = getDistrictTrashbagConfig(params.slug)!;
+  const cfg = getDistrictTrashbagConfig(resolvedParams.slug)!;
   const path = `/${cfg.slug}`;
   const jsonLd = buildDistrictTrashbagJsonLd(cfg, path);
   const lead = districtIntroLeadParagraph(cfg.labelGu);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * public/data/reports_rows.json 중 lat/lng가 없는 제보 행에 대해
+ * .private/reports_rows.json 중 승인된 lat/lng가 없는 제보 행에 대해
  * road_address(+ detail_address)로 카카오 주소 검색 후 좌표를 채웁니다.
  *
  * 사용: frontend 디렉터리에서
@@ -11,11 +11,12 @@
 
 import fs from "fs";
 import path from "path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
-const REPORTS_PATH = path.join(ROOT, "public/data/reports_rows.json");
+const REPORTS_PATH = path.join(ROOT, ".private/reports_rows.json");
 
 function loadEnvLocal() {
   try {
@@ -106,20 +107,21 @@ async function main() {
 
   let updated = 0;
   for (const row of raw) {
-    const lat = Number(row.lat);
-    const lng = Number(row.lng);
-    if (Number.isFinite(lat) && Number.isFinite(lng)) continue;
+    if (String(row.status ?? "").trim().toLowerCase() !== "approved") continue;
+    const lat = row.lat == null ? NaN : Number(row.lat);
+    const lng = row.lng == null ? NaN : Number(row.lng);
+    if (Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lng) && Math.abs(lng) <= 180) continue;
 
     const q = buildQuery(row);
     if (!q) {
-      console.warn("건너뜀(주소 없음):", row.id);
+      console.warn("제보 건너뜀: 지오코딩 주소 없음");
       continue;
     }
 
     let coords = await kakaoAddressFirstCoords(q, restKey);
     if (!coords) coords = await kakaoKeywordFirstCoords(q, restKey);
     if (!coords) {
-      console.warn("좌표 없음:", row.id, q);
+      console.warn("제보 건너뜀: 지오코딩 결과 없음");
       continue;
     }
     row.lat = coords.lat;
@@ -128,11 +130,18 @@ async function main() {
     await new Promise((r) => setTimeout(r, 120));
   }
 
-  fs.writeFileSync(REPORTS_PATH, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
-  console.log(`완료: ${updated}건 좌표 보강 → ${REPORTS_PATH}`);
+  fs.chmodSync(path.dirname(REPORTS_PATH), 0o700);
+  fs.writeFileSync(`${REPORTS_PATH}.tmp`, `${JSON.stringify(raw, null, 2)}\n`, { mode: 0o600 });
+  fs.chmodSync(`${REPORTS_PATH}.tmp`, 0o600);
+  fs.renameSync(`${REPORTS_PATH}.tmp`, REPORTS_PATH);
+  console.log(`[reports] geocoded ${updated} approved private rows`);
+  const exported = spawnSync(process.execPath,
+    ["--import", "tsx", path.join(ROOT, "scripts/exportApprovedReports.ts")],
+    { cwd: ROOT, stdio: "inherit" });
+  if (exported.status !== 0) process.exit(exported.status ?? 1);
 }
 
 main().catch((e) => {
-  console.error(e);
+  console.error("제보 지오코딩 실패: 입력 JSON, 파일 권한, API 설정을 확인하세요.");
   process.exit(1);
 });

@@ -1,4 +1,6 @@
 import { stableShortCodeFromSeed } from "@/lib/shortLink";
+import { isApprovedReport } from "./reportApproval";
+export { isApprovedReport } from "./reportApproval";
 
 /** useStores `normalizeRow`에 넣을 수 있는 행 */
 export type ReportStoreJsonRow = {
@@ -36,21 +38,12 @@ export type RawReportRow = {
   created_at?: string | null;
 };
 
-function isRejected(status: string | null | undefined): boolean {
-  return (status ?? "").toLowerCase() === "rejected";
-}
-
-/** 관리자 승인된 제보만 판매 인증 배지(adminVerified) 대상 */
-function isApproved(status: string | null | undefined): boolean {
-  return (status ?? "").toLowerCase() === "approved";
-}
-
 /**
  * edit_request + 메시지 `[closed]` 접두 → 폐업 신고로 간주.
- * (rejected 상태는 무시)
+ * 승인 전·거절 제보는 기존 판매처에 영향을 주지 않습니다.
  */
 function isClosedReport(row: RawReportRow): boolean {
-  if (isRejected(row.status ?? undefined)) return false;
+  if (!isApprovedReport(row)) return false;
   if ((row.report_type ?? "") !== "edit_request") return false;
   const msg = (row.message ?? "").trim().toLowerCase();
   return msg.startsWith("[closed]");
@@ -63,11 +56,11 @@ function trimmedStoreId(row: RawReportRow): string | null {
   return t === "" ? null : t;
 }
 
-/** 제보 행 → 기존 공공데이터 매장 id만 인증 처리 (폐업 제보는 제외) */
+/** 승인된 제보 행 → 기존 매장 id 인증 처리 (폐업 제보는 제외) */
 export function collectVerifiedStoreIdsFromReports(rows: RawReportRow[]): Set<string> {
   const ids = new Set<string>();
   for (const row of rows) {
-    if (isRejected(row.status ?? undefined)) continue;
+    if (!isApprovedReport(row)) continue;
     if (isClosedReport(row)) continue;
     const sid = trimmedStoreId(row);
     if (sid == null) continue;
@@ -95,7 +88,7 @@ export type ReportProductFlagUpdate = {
 };
 
 /**
- * edit_request(폐업 아님) 중 has_* 플래그를 OR-merge 로 반영할 매장 id → 플래그 맵.
+ * 승인된 edit_request(폐업 아님)의 has_* 플래그를 OR-merge 할 매장 id → 플래그 맵.
  * 같은 매장 여러 제보가 있으면 true 가 한 번이라도 있으면 true.
  */
 export function collectProductFlagUpdatesFromReports(
@@ -103,7 +96,7 @@ export function collectProductFlagUpdatesFromReports(
 ): Map<string, ReportProductFlagUpdate> {
   const out = new Map<string, ReportProductFlagUpdate>();
   for (const row of rows) {
-    if (isRejected(row.status ?? undefined)) continue;
+    if (!isApprovedReport(row)) continue;
     if ((row.report_type ?? "") !== "edit_request") continue;
     if (isClosedReport(row)) continue;
     const sid = trimmedStoreId(row);
@@ -123,17 +116,18 @@ export function collectProductFlagUpdatesFromReports(
 }
 
 /**
- * 신규 제보 매장(store_id 없음) → stores JSON과 동일 형태 행.
+ * 승인된 신규 제보 매장(store_id 없음) → stores JSON과 동일 형태 행.
  * 위·경도가 없으면 제외(지오코딩 스크립트로 채운 뒤 반영).
  */
 export function reportRowsToExtraRawStores(rows: RawReportRow[]): ReportStoreJsonRow[] {
   const out: ReportStoreJsonRow[] = [];
   for (const row of rows) {
-    if (isRejected(row.status ?? undefined)) continue;
+    if (!isApprovedReport(row)) continue;
     if (isClosedReport(row)) continue;
     const sid = row.store_id;
     if (sid != null && String(sid).trim() !== "") continue;
 
+    if (row.lat == null || row.lng == null) continue;
     const lat = Number(row.lat);
     const lng = Number(row.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
@@ -153,7 +147,7 @@ export function reportRowsToExtraRawStores(rows: RawReportRow[]): ReportStoreJso
       hasTrashBag: row.has_trash_bag === true,
       hasSpecialBag: row.has_special_bag === true,
       hasLargeWasteSticker: row.has_large_waste_sticker === true,
-      adminVerified: isApproved(row.status),
+      adminVerified: true,
       dataReferenceDate: datePart
     });
   }

@@ -1,9 +1,9 @@
 /**
- * Supabase 등에서 내보낸 reports_rows.csv 를 public/data/reports_rows.json 에 병합합니다.
+ * Supabase 등에서 내보낸 reports_rows.csv 를 .private/reports_rows.json 에 비공개로 병합하고 승인된 공개 snapshot을 갱신합니다.
  * 동일 id는 CSV 내용으로 덮어씁니다(upsert).
  *
  * 승인(approved) 제보 activity 는 CSV import 시점이 아니라
- * `npm run data:build-cache` 또는 merge-reports-into-stores 반영 시 자동 기록됩니다.
+ * `npm run data:build-cache` 또는 `npm run build` 반영 시 자동 기록됩니다.
  *
  * 사용 (frontend 디렉터리):
  *   npm run data:import-reports-csv -- /path/to/reports_rows.csv
@@ -13,9 +13,11 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { spawnSync } from "node:child_process";
 
 const ROOT = path.join(__dirname, "..");
-const OUT = path.join(ROOT, "public/data/reports_rows.json");
+const PRIVATE_DIR = path.join(ROOT, ".private");
+const OUT = path.join(PRIVATE_DIR, "reports_rows.json");
 const DEFAULT_CSV = path.join(os.homedir(), "Downloads/reports_rows.csv");
 
 type ReportJsonRow = {
@@ -161,13 +163,13 @@ function rowFromCells(
 }
 
 function loadExisting(): ReportJsonRow[] {
+  if (!fs.existsSync(OUT)) return [];
   try {
-    const raw = fs.readFileSync(OUT, "utf8");
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
+    const parsed = JSON.parse(fs.readFileSync(OUT, "utf8")) as unknown;
+    if (!Array.isArray(parsed)) throw new Error("Invalid archive");
     return parsed as ReportJsonRow[];
   } catch {
-    return [];
+    throw new Error("Private archive is invalid; refusing to replace existing rows");
   }
 }
 
@@ -224,8 +226,19 @@ function main() {
     (b.created_at || "").localeCompare(a.created_at || "")
   );
 
-  fs.writeFileSync(OUT, `${JSON.stringify(merged, null, 2)}\n`, "utf8");
-  console.log(`Wrote ${merged.length} rows to ${OUT} (${upserted} row(s) from CSV applied).`);
+  fs.mkdirSync(PRIVATE_DIR, { recursive: true, mode: 0o700 });
+  fs.chmodSync(PRIVATE_DIR, 0o700);
+  fs.writeFileSync(`${OUT}.tmp`, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
+  fs.chmodSync(`${OUT}.tmp`, 0o600);
+  fs.renameSync(`${OUT}.tmp`, OUT);
+  console.log(`[reports] retained ${merged.length} private rows (${upserted} imported)`);
+  const exported = spawnSync(process.execPath,
+    ["--import", "tsx", path.join(ROOT, "scripts/exportApprovedReports.ts")],
+    { cwd: ROOT, stdio: "inherit" });
+  if (exported.status !== 0) process.exit(exported.status ?? 1);
 }
 
-main();
+try { main(); } catch {
+  console.error("제보 CSV import 실패: 입력 형식과 비공개 원본 파일을 확인하세요. 기존 공개 snapshot은 유지됩니다.");
+  process.exitCode = 1;
+}

@@ -11,6 +11,7 @@ import {
 } from "@/lib/seoBrand";
 import { mapStoreDataToStoreItem } from "@/lib/mapStoreDataToStoreItem";
 import { getMergedStores } from "@/lib/server/storeDataset";
+import { getStoreDatasetVersion } from "@/lib/server/storeArtifactReader";
 import { sliceStoresStableForSeo } from "@/lib/seoStoreSlice";
 
 function storesListingCap(): number {
@@ -49,7 +50,9 @@ export const metadata: Metadata = {
 export const revalidate = 3600;
 
 const getStoresListingPayload = unstable_cache(
-  async () => {
+  async (datasetVersion: string) => {
+    // Approval changes must invalidate persistent data cached by an older deployment.
+    void datasetVersion;
     const merged = getMergedStores();
     const cap = storesListingCap();
     const slice = sliceStoresStableForSeo(merged, cap);
@@ -63,7 +66,7 @@ const getStoresListingPayload = unstable_cache(
 );
 
 export default async function StoresPage() {
-  const { mergedLength, listStores } = await getStoresListingPayload();
+  const { mergedLength, listStores } = await getStoresListingPayload(getStoreDatasetVersion());
 
   return (
     <main className="mx-auto max-w-md space-y-4 p-4 pb-8">

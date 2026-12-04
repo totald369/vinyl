@@ -16,10 +16,11 @@ export function generateStaticParams(): { slug: string }[] {
   return SEO_KEYWORD_LANDING_PAGES.map((p) => ({ slug: p.slug }));
 }
 
-type PageProps = { params: { slug: string } };
+type PageProps = { params: Promise<{ slug: string }> };
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
-  const page = getSeoKeywordLandingBySlug(params.slug);
+  const resolvedParams = await params;
+  const page = getSeoKeywordLandingBySlug(resolvedParams.slug);
   if (!page) {
     return { title: `안내 | ${SITE_BRAND_KO}` };
   }
@@ -39,8 +40,9 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   };
 }
 
-export default function SeoKeywordLandingPage({ params }: PageProps) {
-  const page = getSeoKeywordLandingBySlug(params.slug);
+export default async function SeoKeywordLandingPage({ params }: PageProps) {
+  const resolvedParams = await params;
+  const page = getSeoKeywordLandingBySlug(resolvedParams.slug);
   if (!page) notFound();
 
   const regionHref = seoKeywordLandingRegionHref(page);

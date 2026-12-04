@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import type { ActivityItem, ActivityType } from "@/lib/activityFeed";
-import type { RawReportRow } from "@/lib/reportStores";
+import { isApprovedReport, type RawReportRow } from "@/lib/reportStores";
 
 const ACTIVITIES_FILE = "activities.json";
 const REFLECTED_REPORTS_STATE_FILE = "_activity_reflected_reports.json";
@@ -126,10 +126,6 @@ export function extractRegionFromReport(row: RawReportRow): string | null {
   );
 }
 
-function isApprovedReport(row: RawReportRow): boolean {
-  return (row.status ?? "").toLowerCase() === "approved";
-}
-
 /** mergeStoreSources 에 실제 반영 가능한 approved 제보만 */
 export function isReportReflectable(row: RawReportRow): boolean {
   if (!isApprovedReport(row)) return false;
@@ -140,6 +136,7 @@ export function isReportReflectable(row: RawReportRow): boolean {
     return sid != null && String(sid).trim() !== "";
   }
 
+  if (row.lat == null || row.lng == null) return false;
   const lat = Number(row.lat);
   const lng = Number(row.lng);
   return Number.isFinite(lat) && Number.isFinite(lng);

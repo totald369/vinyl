@@ -169,8 +169,8 @@ function StoreDetailSheetInner({
         try {
           const deviceKey = getOrCreateDeviceKey();
           const res = await submitPurchaseFeedback(store.id, type, deviceKey);
-          if (res.persisted) {
-            markPurchaseFeedbackSubmitted(store.id, type);
+          if (res.persisted || res.duplicate) {
+            markPurchaseFeedbackSubmitted(store.id, res.feedbackType, res.submittedAt);
             primePurchaseFeedbackStats(store.id, {
               successCount: res.successCount,
               failureCount: res.failureCount
@@ -181,11 +181,12 @@ function StoreDetailSheetInner({
               failure: res.failureCount,
               submitted: true
             }));
-            showToast("알려줘서 고마워요!", "purchase");
+            if (res.duplicate) showToast("이미 알려주셨어요.");
+            else showToast("알려줘서 고마워요!", "purchase");
             trackPurchaseFeedbackEvent({
               ...basePurchaseFeedbackAnalytics,
-              result: "success",
-              isDuplicateAttempt: false
+              result: res.duplicate ? "duplicate" : "success",
+              isDuplicateAttempt: res.duplicate
             });
           } else {
             setPurchaseFb((s) => ({

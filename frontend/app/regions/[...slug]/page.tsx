@@ -9,7 +9,7 @@ import { buildRegionStoreMetadata } from "@/lib/server/regionPageMetadata";
 import { SITE_BRAND_KO } from "@/lib/seoBrand";
 
 type PageProps = {
-  params: { slug: string[] };
+  params: Promise<{ slug: string[] }>;
 };
 
 /**
@@ -22,7 +22,8 @@ type PageProps = {
 export const revalidate = 600;
 
 export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
-  const leaf = resolveRegionLeafFromSlugPath(params.slug ?? []);
+  const resolvedParams = await params;
+  const leaf = resolveRegionLeafFromSlugPath(resolvedParams.slug ?? []);
   if (!leaf) {
     return {
       title: `지역별 판매처 | ${SITE_BRAND_KO}`,
@@ -30,7 +31,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
         "지역별 종량제 봉투·불연성마대·폐기물 스티커 판매처를 확인하세요."
     };
   }
-  const pathname = `/regions/${(params.slug ?? []).map(encodeURIComponent).join("/")}`;
+  const pathname = `/regions/${(resolvedParams.slug ?? []).map(encodeURIComponent).join("/")}`;
   return buildRegionStoreMetadata({
     headingLabelKo: leaf.headingLabelKo,
     pathname,
@@ -38,8 +39,9 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   });
 }
 
-export default function RegionsLeafPage({ params }: PageProps) {
-  const segs = params.slug ?? [];
+export default async function RegionsLeafPage({ params }: PageProps) {
+  const resolvedParams = await params;
+  const segs = resolvedParams.slug ?? [];
   const leaf = resolveRegionLeafFromSlugPath(segs);
   if (!leaf) notFound();
 

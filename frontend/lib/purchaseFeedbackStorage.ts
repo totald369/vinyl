@@ -11,6 +11,16 @@ export type StoredPurchaseFeedback = {
 };
 
 const MS_PER_HOUR = 60 * 60 * 1000;
+const sessionRecords = new Map<string, StoredPurchaseFeedback>();
+
+function getRecord(storeId: string): StoredPurchaseFeedback | null {
+  try {
+    return parseRecord(window.localStorage.getItem(purchaseFeedbackStorageKey(storeId))) ??
+      sessionRecords.get(storeId) ?? null;
+  } catch {
+    return sessionRecords.get(storeId) ?? null;
+  }
+}
 
 function parseRecord(raw: string | null): StoredPurchaseFeedback | null {
   if (!raw) return null;
@@ -29,7 +39,7 @@ function parseRecord(raw: string | null): StoredPurchaseFeedback | null {
 
 export function hasSubmittedPurchaseFeedback(storeId: string): boolean {
   if (typeof window === "undefined") return false;
-  const rec = parseRecord(window.localStorage.getItem(purchaseFeedbackStorageKey(storeId)));
+  const rec = getRecord(storeId);
   if (!rec) return false;
   const t = Date.parse(rec.submittedAt);
   if (Number.isNaN(t)) return false;
@@ -39,7 +49,7 @@ export function hasSubmittedPurchaseFeedback(storeId: string): boolean {
 
 export function readPurchaseFeedbackSubmission(storeId: string): StoredPurchaseFeedback | null {
   if (typeof window === "undefined") return null;
-  const rec = parseRecord(window.localStorage.getItem(purchaseFeedbackStorageKey(storeId)));
+  const rec = getRecord(storeId);
   if (!rec) return null;
   const t = Date.parse(rec.submittedAt);
   if (Number.isNaN(t)) return null;
@@ -48,11 +58,21 @@ export function readPurchaseFeedbackSubmission(storeId: string): StoredPurchaseF
   return rec;
 }
 
-export function markPurchaseFeedbackSubmitted(storeId: string, feedbackType: PurchaseFeedbackType): void {
+export function markPurchaseFeedbackSubmitted(
+  storeId: string,
+  feedbackType: PurchaseFeedbackType,
+  submittedAt = new Date().toISOString()
+): void {
   if (typeof window === "undefined") return;
+  if (!Number.isFinite(Date.parse(submittedAt))) return;
   const payload: StoredPurchaseFeedback = {
     type: feedbackType,
-    submittedAt: new Date().toISOString()
+    submittedAt
   };
-  window.localStorage.setItem(purchaseFeedbackStorageKey(storeId), JSON.stringify(payload));
+  sessionRecords.set(storeId, payload);
+  try {
+    window.localStorage.setItem(purchaseFeedbackStorageKey(storeId), JSON.stringify(payload));
+  } catch {
+    // Server-side limits still apply when browser storage is unavailable.
+  }
 }

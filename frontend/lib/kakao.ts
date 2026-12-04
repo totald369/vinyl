@@ -72,6 +72,7 @@ export type KakaoMap = {
   setCenter: (latLng: { getLat: () => number; getLng: () => number }) => void;
   setLevel: (level: number) => void;
   getCenter: () => { getLat: () => number; getLng: () => number };
+  getLevel: () => number;
   getProjection: () => KakaoMapProjection;
   getBounds: () => {
     getSouthWest: () => { getLat: () => number; getLng: () => number };
@@ -82,6 +83,7 @@ export type KakaoMap = {
 };
 
 export type KakaoMarker = {
+  getMap: () => KakaoMap | null;
   setMap: (map: KakaoMap | null) => void;
   setPosition: (pos: { getLat: () => number; getLng: () => number }) => void;
   getPosition: () => { getLat: () => number; getLng: () => number };

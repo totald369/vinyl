@@ -6,8 +6,11 @@ export type PurchaseFeedbackStats = {
 };
 
 export type PurchaseFeedbackSubmitResult = PurchaseFeedbackStats & {
-  /** Supabase 미연결 등으로 서버에 저장되지 않았을 때 false — 클라이언트 낙관 카운트 유지 */
+  /** True only when this request inserted a new feedback row. */
   persisted: boolean;
+  duplicate: boolean;
+  submittedAt: string;
+  feedbackType: PurchaseFeedbackType;
 };
 
 /**
@@ -91,25 +94,23 @@ export async function submitPurchaseFeedback(
     body: JSON.stringify({ feedbackType, deviceKey })
   });
   const json = (await res.json().catch(() => null)) as unknown;
-  if (!res.ok) {
-    const o = json && typeof json === "object" ? (json as { error?: unknown; debug?: unknown }) : null;
-    const errStr = typeof o?.error === "string" ? o.error : null;
-    const dbg = typeof o?.debug === "string" ? o.debug : null;
-    const msg = dbg ?? errStr ?? "request failed";
-    if (process.env.NODE_ENV === "development") {
-      console.error("[submitPurchaseFeedback]", { status: res.status, error: errStr, debug: dbg, body: json });
-    }
-    throw new Error(msg);
-  }
-  if (!json || typeof json !== "object") {
-    throw new Error("invalid response");
-  }
-  const successCount = Number((json as { successCount?: unknown }).successCount);
-  const failureCount = Number((json as { failureCount?: unknown }).failureCount);
-  const persisted = (json as { persisted?: unknown }).persisted !== false;
+  const row = json && typeof json === "object" ? json as Record<string, unknown> : null;
+  const duplicate = res.status === 409 && row?.error === "already_submitted" && row.duplicate === true;
+  if (!res.ok && !duplicate) throw new Error(typeof row?.error === "string" ? row.error : "request failed");
+  if (!row) throw new Error("invalid response");
+  const successCount = Number(row.successCount);
+  const failureCount = Number(row.failureCount);
+  const submittedAt = typeof row.submittedAt === "string" ? Date.parse(row.submittedAt) : NaN;
+  if (!Number.isSafeInteger(successCount) || successCount < 0 ||
+    !Number.isSafeInteger(failureCount) || failureCount < 0 || !Number.isFinite(submittedAt) ||
+    (row.feedbackType !== "success" && row.feedbackType !== "failure") ||
+    (!duplicate && row.persisted !== true)) throw new Error("invalid response");
   return {
-    successCount: Number.isFinite(successCount) ? Math.max(0, Math.floor(successCount)) : 0,
-    failureCount: Number.isFinite(failureCount) ? Math.max(0, Math.floor(failureCount)) : 0,
-    persisted
+    successCount,
+    failureCount,
+    persisted: !duplicate,
+    duplicate,
+    submittedAt: new Date(submittedAt).toISOString(),
+    feedbackType: row.feedbackType
   };
 }

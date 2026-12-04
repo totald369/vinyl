@@ -16,24 +16,6 @@ export function isValidShortCode(value: string | undefined | null): value is str
   return typeof value === "string" && SHORT_CODE_REGEX.test(value);
 }
 
-/** Unpredictable short code using crypto RNG */
-export function generateShortCode(): string {
-  const bytes = new Uint8Array(SHORT_CODE_LENGTH);
-  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
-    crypto.getRandomValues(bytes);
-  } else {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const nodeCrypto = require("crypto") as typeof import("crypto");
-    const buf = nodeCrypto.randomBytes(SHORT_CODE_LENGTH);
-    for (let i = 0; i < SHORT_CODE_LENGTH; i++) bytes[i] = buf[i]!;
-  }
-  let out = "";
-  for (let i = 0; i < SHORT_CODE_LENGTH; i++) {
-    out += CHARSET[bytes[i]! % CHARSET.length]!;
-  }
-  return out;
-}
-
 /**
  * 제보 등 JSON에 shortCode가 없는 행용: 시드만 같으면 항상 동일한 6자 코드(공공데이터와 충돌 확률은 무시 가능 수준).
  */

@@ -14,31 +14,31 @@ export default function GlobalSeoNav() {
       className="border-t border-slate-200/90 bg-slate-50 px-3 py-2 text-center text-[11px] leading-relaxed text-slate-600"
     >
       <span className="inline-flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1">
-        <Link href="/" className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+        <Link prefetch={false} href="/" className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
           {SITE_BRAND_KO} 홈
         </Link>
         <span aria-hidden>·</span>
-        <Link href="/stores" className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+        <Link prefetch={false} href="/stores" className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
           판매처 목록
         </Link>
         <span aria-hidden>·</span>
-        <Link href="/gangnam" className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+        <Link prefetch={false} href="/gangnam" className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
           강남 종량제 봉투 안내
         </Link>
         {DISTRICT_TRASHBAG_PAGES.map((d) => (
           <span key={d.slug} className="contents">
             <span aria-hidden>·</span>
-            <Link href={`/${d.slug}`} className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+            <Link prefetch={false} href={`/${d.slug}`} className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
               {d.labelGu} 지역 지도·목록
             </Link>
           </span>
         ))}
         <span aria-hidden>·</span>
-        <Link href="/report" className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+        <Link prefetch={false} href="/report" className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
           판매처 제보
         </Link>
         <span aria-hidden>·</span>
-        <Link href="/edit-request" className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
+        <Link prefetch={false} href="/edit-request" className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
           정보 수정 요청
         </Link>
       </span>

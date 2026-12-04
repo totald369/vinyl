@@ -105,7 +105,7 @@ if (!fs.existsSync(nextBin)) {
   process.exit(1);
 }
 
-const child = spawn(process.execPath, [nextBin, "dev", "-p", port], {
+const child = spawn(process.execPath, [nextBin, "dev", "--webpack", "-p", port], {
   cwd: root,
   stdio: "inherit",
   env: process.env

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * 제보 JSON을 public/data/reports_rows.json에 병합하고,
- * stores.sample.json에서 동일 위치(도로명+번지+근접 거리) 매장이 있으면 품목 플래그·인증 일부 갱신,
- * 없으면 주소 지오코딩 후 신규 행 추가.
+ * 제보 JSON을 .private/reports_rows.json에 비공개 병합하고 승인된 공개 snapshot을 갱신합니다.
+ * 기존 위치 매칭·승인 제보 지오코딩은 유지하며 공공 원본은 수정하지 않습니다.
+ * 실제 매장/활동 반영은 npm run data:build-cache 또는 npm run build에서 수행합니다.
  *
  * 실행 (frontend 디렉터리):
  *   node scripts/merge-reports-into-stores.mjs [제보.json 경로]
@@ -10,7 +10,8 @@
  * 기본 입력: ~/Downloads/reports_rows.json
  * 필요: .env.local 의 KAKAO_REST_API_KEY (좌표가 없는 제보만 API 호출)
  *
- * 판매 인증 배지(adminVerified): 제보 status 가 approved 일 때만 true 로 반영합니다(pending 은 배지 없음).
+ * 제보 status 가 approved 일 때만 매장 정보에 반영합니다.
+ * 승인된 폐업은 제보 스냅샷을 통한 빌드 단계에서 제외하고, 원본 매장을 직접 삭제하지 않습니다.
  * 중복: 동일 report id, 또는 상호(공백 무시)·좌표 50m 이내 기존 행이 있으면 신규 추가를 건너뜁니다.
  */
 
@@ -23,8 +24,10 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
 const STORES_PATH = path.join(ROOT, "public/data/stores.sample.json");
-const REPORTS_OUT = path.join(ROOT, "public/data/reports_rows.json");
-const CACHE_PATH = path.join(__dirname, "geocode-cache-reports-merge.json");
+const PRIVATE_DIR = path.join(ROOT, ".private");
+const REPORTS_OUT = path.join(PRIVATE_DIR, "reports_rows.json");
+const CACHE_PATH = path.join(PRIVATE_DIR, "geocode-cache.json");
+const PUBLIC_REPORTS_PATH = path.join(ROOT, "data/reports-approved.json");
 
 const DEFAULT_IN = path.join(os.homedir(), "Downloads/reports_rows.json");
 
@@ -98,7 +101,8 @@ function loadCache() {
 }
 
 function saveCache(c) {
-  fs.writeFileSync(CACHE_PATH, `${JSON.stringify(c, null, 0)}\n`, "utf8");
+  fs.writeFileSync(CACHE_PATH, `${JSON.stringify(c)}\n`, { mode: 0o600 });
+  fs.chmodSync(CACHE_PATH, 0o600);
 }
 
 async function kakaoAddressCoords(query, restKey) {
@@ -119,9 +123,9 @@ async function kakaoAddressCoords(query, restKey) {
 }
 
 async function resolveCoordsForReport(row, restKey, cache) {
-  const lat0 = Number(row.lat);
-  const lng0 = Number(row.lng);
-  if (Number.isFinite(lat0) && Number.isFinite(lng0)) {
+  const lat0 = row.lat == null ? NaN : Number(row.lat);
+  const lng0 = row.lng == null ? NaN : Number(row.lng);
+  if (Number.isFinite(lat0) && Math.abs(lat0) <= 90 && Number.isFinite(lng0) && Math.abs(lng0) <= 180) {
     return { lat: lat0, lng: lng0 };
   }
   const q = fullRoadForGeocode(row.road_address, row.detail_address);
@@ -131,7 +135,7 @@ async function resolveCoordsForReport(row, restKey, cache) {
     if (Number.isFinite(lat) && Number.isFinite(lng)) return { lat, lng };
   }
   if (!restKey) {
-    console.error("좌표 없음 + KAKAO_REST_API_KEY 없음:", row.name, q);
+    console.error("승인 제보 좌표가 없으며 KAKAO_REST_API_KEY가 설정되지 않았습니다.");
     return null;
   }
   let c = await kakaoAddressCoords(q, restKey);
@@ -198,240 +202,73 @@ function pickBestMatch(stores, reportKey, point, reportName) {
   return candidates[0].s;
 }
 
-function mergeFlagsIntoStore(store, row, datePart) {
-  store.hasTrashBag = !!(store.hasTrashBag || row.has_trash_bag);
-  store.hasSpecialBag = !!(store.hasSpecialBag || row.has_special_bag);
-  store.hasLargeWasteSticker = !!(store.hasLargeWasteSticker || row.has_large_waste_sticker);
-  if (isApprovedReport(row)) {
-    store.adminVerified = true;
-  }
-  if (datePart && datePart > (store.dataReferenceDate || "")) {
-    store.dataReferenceDate = datePart;
-  }
-}
-
-function datePartFromCreated(created) {
-  const t = (created || "").trim();
-  return t.length >= 10 ? t.slice(0, 10) : undefined;
-}
-
-function isApprovedReport(row) {
-  return String(row?.status ?? "").toLowerCase() === "approved";
-}
-
-function extractRegionLabel(address) {
-  const s = String(address ?? "").trim();
-  if (!s) return null;
-  const gu = s.match(/([가-힣]{2,8}구)(?:\s|$|[0-9])/);
-  if (gu) return gu[1];
-  const si = s.match(/([가-힣]{2,8}시)(?:\s|$|[0-9])/);
-  if (si) return si[1];
-  const gun = s.match(/([가-힣]{2,8}군)(?:\s|$|[0-9])/);
-  if (gun) return gun[1];
-  return null;
-}
-
-function extractRegionFromReport(row) {
-  return (
-    extractRegionLabel(row.road_address) ??
-    extractRegionLabel(row.detail_address) ??
-    extractRegionLabel(row.name)
-  );
-}
-
-function recordMergeActivities(result) {
-  const tmp = path.join(os.tmpdir(), `merge-activity-${Date.now()}.json`);
-  fs.writeFileSync(tmp, `${JSON.stringify(result)}\n`, "utf8");
-  const run = spawnSync("npx", ["tsx", "scripts/syncActivitiesFromMerge.ts", tmp], {
-    cwd: ROOT,
-    stdio: "inherit"
-  });
-  try {
-    fs.unlinkSync(tmp);
-  } catch {
-    /* ignore */
-  }
-  if (run.status !== 0) {
-    console.error("[activity] merge activity sync failed");
-  }
-}
-
-function trackApprovedReportActivity(mergeActivity, row) {
-  if (!isApprovedReport(row)) return;
-  const reportType = String(row.report_type ?? "new_store").trim();
-  if (reportType === "edit_request") {
-    mergeActivity.editRequestReportIds.push(String(row.id));
-    const region = extractRegionFromReport(row);
-    if (region) mergeActivity.editRegions.push(region);
-    return;
-  }
-  mergeActivity.newStoreReportIds.push(String(row.id));
-}
-
-function normalizeNameLoose(name) {
-  return String(name ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, "");
-}
-
-/** 동일 report id 또는 근접 좌표+동일 상호로 이미 등록된 경우 */
-function isDuplicateStoreEntry(stores, coords, name, reportId) {
-  const rid = `report:${reportId}`;
-  if (stores.some((s) => String(s.id) === rid)) return true;
-  const nm = normalizeNameLoose(name);
-  if (!coords || !nm) return false;
-  for (const s of stores) {
-    const lat = Number(s.lat);
-    const lng = Number(s.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-    if (haversineKm(coords, { lat, lng }) >= 0.05) continue;
-    if (normalizeNameLoose(s.name) === nm) return true;
-  }
-  return false;
-}
-
 async function main() {
   loadEnvLocal();
-  const restKey = process.env.KAKAO_REST_API_KEY ?? "";
-  const inPath = process.argv[2] ? path.resolve(process.argv[2]) : DEFAULT_IN;
-
-  if (!fs.existsSync(inPath)) {
-    console.error("입력 파일 없음:", inPath);
-    process.exit(1);
-  }
-  if (!fs.existsSync(STORES_PATH)) {
-    console.error("stores.sample.json 없음:", STORES_PATH);
-    process.exit(1);
-  }
-
-  const incoming = JSON.parse(fs.readFileSync(inPath, "utf8"));
-  if (!Array.isArray(incoming)) {
-    console.error("제보 파일은 배열이어야 합니다.");
-    process.exit(1);
-  }
-
-  let existingReports = [];
-  try {
-    existingReports = JSON.parse(fs.readFileSync(REPORTS_OUT, "utf8"));
-  } catch {
-    existingReports = [];
-  }
-  if (!Array.isArray(existingReports)) existingReports = [];
-
-  const byId = new Map();
-  for (const r of existingReports) {
-    if (r && r.id) byId.set(String(r.id), r);
-  }
-  for (const r of incoming) {
-    if (r && r.id) byId.set(String(r.id), r);
-  }
-  const mergedReports = Array.from(byId.values());
-  mergedReports.sort((a, b) => String(a.created_at || "").localeCompare(String(b.created_at || "")));
-
+  const input = process.argv[2] ? path.resolve(process.argv[2]) : DEFAULT_IN;
+  const incoming = JSON.parse(fs.readFileSync(input, "utf8"));
+  if (!Array.isArray(incoming)) throw new Error("Report input must be an array");
+  let existing = [];
+  if (fs.existsSync(REPORTS_OUT)) existing = JSON.parse(fs.readFileSync(REPORTS_OUT, "utf8"));
+  if (!Array.isArray(existing)) throw new Error("Private report archive must be an array");
+  const byId = new Map(existing.filter((row) => row && row.id).map((row) => [String(row.id), row]));
   const stores = JSON.parse(fs.readFileSync(STORES_PATH, "utf8"));
-  if (!Array.isArray(stores)) {
-    console.error("stores.sample.json 형식 오류");
-    process.exit(1);
-  }
-
+  if (!Array.isArray(stores)) throw new Error("Store source must be an array");
+  // Reports now live in the snapshot rather than stores.sample.json. Reimporting
+  // a published new store must not turn it into an edit of a new address match.
+  const publishedReports = fs.existsSync(PUBLIC_REPORTS_PATH)
+    ? JSON.parse(fs.readFileSync(PUBLIC_REPORTS_PATH, "utf8")) : [];
+  if (!Array.isArray(publishedReports)) throw new Error("Public report snapshot must be an array");
+  const publishedNewReportIds = new Set(publishedReports.filter((row) =>
+    row && row.status === "approved" && row.report_type === "new_store" &&
+    typeof row.id === "string" && row.id &&
+    (row.store_id == null || String(row.store_id).trim() === "")
+  ).map((row) => row.id));
   const cache = loadCache();
-  let updated = 0;
-  let added = 0;
-  let skipped = 0;
-  const mergeActivity = {
-    newStoreReportIds: [],
-    editRequestReportIds: [],
-    editRegions: []
-  };
-
-  for (const row of incoming) {
-    if (!row || !row.id) continue;
-    const st = (row.status || "").toLowerCase();
-    if (st === "rejected") continue;
-
-    const datePart = datePartFromCreated(row.created_at);
-
-    const sid = row.store_id != null && String(row.store_id).trim() !== "" ? String(row.store_id).trim() : null;
-
-    if (sid) {
-      const store = stores.find((s) => String(s.id) === sid);
-      if (store) {
-        mergeFlagsIntoStore(store, row, datePart);
-        trackApprovedReportActivity(mergeActivity, row);
-        updated++;
-        console.error(`[id매칭] ${sid} ${store.name} ← 제보 ${row.id}`);
-      } else {
-        console.error(`[경고] store_id=${sid} 매장 없음, 제보 ${row.id}`);
-        skipped++;
-      }
+  let approved = 0;
+  let matched = 0;
+  for (const value of incoming) {
+    if (!value || typeof value !== "object" || !value.id) continue;
+    const row = { ...value };
+    byId.set(String(row.id), row);
+    if (String(row.status ?? "").trim().toLowerCase() !== "approved") continue;
+    approved++;
+    // An explicit store reference is kept as an overlay, including approved closures.
+    if (row.store_id != null && String(row.store_id).trim()) {
+      row.report_type = "edit_request";
       continue;
     }
-
-    const coords = await resolveCoordsForReport(row, restKey, cache);
-    if (!coords) {
-      console.error(`[스킵] 좌표 실패: ${row.name}`);
-      skipped++;
-      continue;
-    }
-
+    const coords = await resolveCoordsForReport(row, process.env.KAKAO_REST_API_KEY ?? "", cache);
+    if (!coords) continue; // Export fails closed if an approved new store lacks coordinates.
     row.lat = coords.lat;
     row.lng = coords.lng;
-
-    const rKey = locationKeyFromRoad(row.road_address || "");
-    const match = pickBestMatch(stores, rKey, coords, row.name || "");
-
+    // Keep existing report IDs/share links. Match only public source stores, not report-derived rows.
+    const alreadyPublishedReport = publishedNewReportIds.has(String(row.id)) ||
+      stores.some((store) => String(store.id) === `report:${row.id}`);
+    const match = alreadyPublishedReport ? null : pickBestMatch(
+      stores.filter((store) => !String(store.id).startsWith("report:")),
+      locationKeyFromRoad(row.road_address || ""), coords, row.name || ""
+    );
     if (match) {
-      mergeFlagsIntoStore(match, row, datePart);
-      trackApprovedReportActivity(mergeActivity, row);
-      updated++;
-      console.error(`[주소매칭] ${match.id} ${match.name} ← 제보 ${row.name} (${row.id})`);
-    } else if (isDuplicateStoreEntry(stores, coords, row.name, row.id)) {
-      skipped++;
-      console.error(`[중복스킵] ${row.name} (${row.id}) — 동일 상호·근접 좌표 또는 이미 report:${row.id} 존재`);
-    } else {
-      const road = fullRoadForGeocode(row.road_address, "").replace(/^서울특별시\s/, "서울특별시 ");
-      const detail = (row.detail_address || "").trim();
-      const newRow = {
-        id: `report:${row.id}`,
-        name: (row.name || "").trim() || "이름미상",
-        lat: coords.lat,
-        lng: coords.lng,
-        roadAddress: (row.road_address || "").trim() || road,
-        address: detail || (row.road_address || "").trim(),
-        businessStatus: "영업",
-        hasTrashBag: row.has_trash_bag === true,
-        hasSpecialBag: row.has_special_bag === true,
-        hasLargeWasteSticker: row.has_large_waste_sticker === true,
-        adminVerified: isApprovedReport(row),
-        dataReferenceDate: datePart || "2026-04-02"
-      };
-      stores.push(newRow);
-      trackApprovedReportActivity(mergeActivity, row);
-      added++;
-      console.error(`[신규] report:${row.id} ${newRow.name}`);
+      row.store_id = String(match.id);
+      row.report_type = "edit_request";
+      matched++;
     }
-
-    await new Promise((r) => setTimeout(r, 40));
   }
-
+  fs.mkdirSync(PRIVATE_DIR, { recursive: true, mode: 0o700 });
+  fs.chmodSync(PRIVATE_DIR, 0o700);
+  const rows = [...byId.values()].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  fs.writeFileSync(`${REPORTS_OUT}.tmp`, `${JSON.stringify(rows, null, 2)}\n`, { mode: 0o600 });
+  fs.chmodSync(`${REPORTS_OUT}.tmp`, 0o600);
+  fs.renameSync(`${REPORTS_OUT}.tmp`, REPORTS_OUT);
   saveCache(cache);
-  fs.writeFileSync(REPORTS_OUT, `${JSON.stringify(mergedReports, null, 2)}\n`, "utf8");
-  fs.writeFileSync(STORES_PATH, `${JSON.stringify(stores, null, 2)}\n`, "utf8");
-
-  if (
-    mergeActivity.newStoreReportIds.length > 0 ||
-    mergeActivity.editRequestReportIds.length > 0
-  ) {
-    recordMergeActivities(mergeActivity);
-  }
-
-  console.error(
-    `완료: 기존 매장 갱신 ${updated}건, 신규 추가 ${added}건, 스킵/경고 ${skipped}건 → ${REPORTS_OUT}, ${STORES_PATH}`
-  );
+  const exported = spawnSync(process.execPath,
+    ["--import", "tsx", path.join(ROOT, "scripts/exportApprovedReports.ts")],
+    { cwd: ROOT, stdio: "inherit" });
+  if (exported.status !== 0) process.exit(exported.status ?? 1);
+  console.log(`[reports] retained ${rows.length} private rows; ${approved} approved input rows, ${matched} source matches; source stores unchanged`);
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
+main().catch(() => {
+  console.error("제보 병합 실패: 입력 JSON, 파일 권한, 지오코딩 설정을 확인하세요.");
+  process.exitCode = 1;
 });

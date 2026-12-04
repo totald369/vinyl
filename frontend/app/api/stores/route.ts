@@ -1,12 +1,4 @@
-/**
- * /api/stores — 목록·반경·검색·디테일·숏코드 분기.
- *
- * 변경 전: 매 요청 getMergedStores() 후 전 배열 filter/sort, Cache-Control private만 사용 →
- *          엣지 캐시 불가 + CPU 풀스캔 반복.
- * 변경 후: storeIndex(그리드·Map·검색 blob)로 후보 축소 및 O(1) 조회,
- *          검색/radius/district는 public s-maxage로 CDN·Vercel Data Cache 활용.
- * 측정: radius/search p95 응답 시간, Vercel Edge cached 응답 비율(Cache status), 서버 CPU time.
- */
+/** Store queries load only their build-time tiles/locators; global search streams all tiles when needed. */
 import { NextResponse, type NextRequest } from "next/server";
 
 import { getDistrictTrashbagConfig } from "@/lib/districtTrashbagSeo";
@@ -17,11 +9,16 @@ import {
   textMatchesAllTokens
 } from "@/lib/searchTokens";
 import {
-  collectGridBucketStores,
-  collectStoresWithinRadius,
-  getRegionPathBucket,
-  getStoreSearchIndexes
-} from "@/lib/server/storeIndex";
+  getStoreDatasetVersion,
+  getStoreById,
+  getStoreByShortCode,
+  getRadiusCandidates,
+  getRegionStores,
+  getDistrictStores,
+  getSearchEntriesWithinRadius,
+  iterateSearchEntries,
+  type IndexedStore
+} from "@/lib/server/storeArtifactReader";
 import {
   checkRateLimit,
   checkReferer,
@@ -74,6 +71,33 @@ function regionLruGet(key: string): unknown | undefined {
   regionResponseLru.delete(key);
   regionResponseLru.set(key, v);
   return v;
+}
+
+/** Reuse nationwide matches across pagination without retaining the whole dataset. */
+const GLOBAL_SEARCH_CACHE_ROWS = 8000;
+const GLOBAL_SEARCH_CACHE_ENTRIES = 16;
+const globalSearchMatches = new Map<string, StoreData[]>();
+let globalSearchCachedRows = 0;
+
+function getGlobalSearchMatches(key: string, load: () => StoreData[]): StoreData[] {
+  const existing = globalSearchMatches.get(key);
+  if (existing !== undefined) {
+    globalSearchMatches.delete(key);
+    globalSearchMatches.set(key, existing);
+    return existing;
+  }
+  const stores = load();
+  if (stores.length > GLOBAL_SEARCH_CACHE_ROWS) return stores;
+  while (globalSearchMatches.size >= GLOBAL_SEARCH_CACHE_ENTRIES ||
+      globalSearchCachedRows + stores.length > GLOBAL_SEARCH_CACHE_ROWS) {
+    const oldest = globalSearchMatches.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    globalSearchCachedRows -= globalSearchMatches.get(oldest)!.length;
+    globalSearchMatches.delete(oldest);
+  }
+  globalSearchMatches.set(key, stores);
+  globalSearchCachedRows += stores.length;
+  return stores;
 }
 
 /** 검색(q) 매칭 후 거리순으로 잘라 보내는 상한. */
@@ -167,21 +191,22 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const { searchParams } = new URL(request.url);
+  try {
+    return getStoresResponse(new URL(request.url).searchParams);
+  } catch (error) {
+    console.error("[stores] Failed to load store data", error);
+    return NextResponse.json({ error: "server_error" }, { status: 500 });
+  }
+}
+
+function getStoresResponse(searchParams: URLSearchParams) {
   const districtSlug = searchParams.get("district")?.trim() ?? "";
   const qRaw = searchParams.get("q")?.trim() ?? "";
   const shortParamEarly = searchParams.get("short")?.trim() ?? "";
 
-  let idx: ReturnType<typeof getStoreSearchIndexes>;
-  try {
-    idx = getStoreSearchIndexes();
-  } catch {
-    return NextResponse.json({ error: "server_error" }, { status: 500 });
-  }
-
-  /** 숏코드: 인덱스 O(1) — 기존 .find/full scan 제거 */
+  /** Short links read only one lookup bucket and its store tile. */
   if (isValidShortCode(shortParamEarly)) {
-    const store = idx.byShortCode.get(shortParamEarly);
+    const store = getStoreByShortCode(shortParamEarly);
     if (!store) {
       return jsonCached({ mode: "short", stores: [] }, "private");
     }
@@ -214,6 +239,7 @@ export async function GET(request: NextRequest) {
     const regionPathKey = leafToRegionPath(leaf);
     const originOpt = parseLatLng(searchParams);
     const lruKey = [
+      getStoreDatasetVersion(),
       regionPathKey,
       productFilter,
       String(offset),
@@ -225,7 +251,7 @@ export async function GET(request: NextRequest) {
       return jsonCached(lruHit, "public");
     }
 
-    const pathBucket = getRegionPathBucket(idx, regionPathKey, leaf.needles);
+    const pathBucket = getRegionStores(regionPathKey, leaf.needles);
     const candidates: StoreData[] = [];
     for (const s of pathBucket) {
       if (!matchesProductFilter(s, productFilter)) continue;
@@ -287,12 +313,7 @@ export async function GET(request: NextRequest) {
     if (!cfg) {
       return NextResponse.json({ error: "invalid_district" }, { status: 400 });
     }
-    const needle = cfg.addressKeyword.toLowerCase();
-    const filtered: StoreData[] = [];
-    for (const s of idx.byId.values()) {
-      const blob = idx.addressBlobLowerById.get(s.id) ?? "";
-      if (blob.includes(needle)) filtered.push(s);
-    }
+    const filtered = getDistrictStores(cfg.addressKeyword);
     const withDist = filtered.map((s) => ({
       store: s,
       d: getDistanceKm(origin.lat, origin.lng, s.lat, s.lng)
@@ -306,7 +327,7 @@ export async function GET(request: NextRequest) {
 
   const detailId = searchParams.get("id")?.trim() ?? "";
   if (detailId) {
-    const store = idx.byId.get(detailId);
+    const store = getStoreById(detailId);
     if (!store) {
       return NextResponse.json({ error: "not_found" }, { status: 404 });
     }
@@ -341,15 +362,20 @@ export async function GET(request: NextRequest) {
      */
     const hangulTokens = precomputeHangulTokens(tokens);
 
-    const runMatch = (pool: Iterable<StoreData>): StoreData[] => {
-      const out: StoreData[] = [];
-      for (const s of pool) {
-        if (!matchesProductFilter(s, productFilter)) continue;
-        const blob = idx.searchBlobLowerById.get(s.id) ?? "";
-        if (!textMatchesAllTokens(blob, tokens, hangulTokens)) continue;
-        out.push(s);
+    const runMatch = (pool: Iterable<IndexedStore>): StoreData[] => {
+      const matches: IndexedStore[] = [];
+      for (const entry of pool) {
+        if (!matchesProductFilter(entry.store, productFilter)) continue;
+        if (!textMatchesAllTokens(entry.searchBlobLower, tokens, hangulTokens)) continue;
+        matches.push(entry);
       }
-      return out;
+      // Global fallback streams each tile once; restore the old byId insertion order
+      // for stable distance-sort ties without retaining every nationwide store.
+      matches.sort((a, b) =>
+        (a.canonicalOrdinal >= 0 ? a.canonicalOrdinal : a.ordinal) -
+        (b.canonicalOrdinal >= 0 ? b.canonicalOrdinal : b.ordinal)
+      );
+      return matches.map((entry) => entry.store);
     };
 
     const FAST_RADIUS_KM = 30;
@@ -360,11 +386,12 @@ export async function GET(request: NextRequest) {
     const FALLBACK_THRESHOLD = SEARCH_PAGE_DEFAULT;
 
     let candidates = runMatch(
-      collectStoresWithinRadius(idx, origin.lat, origin.lng, FAST_RADIUS_KM)
+      getSearchEntriesWithinRadius(origin.lat, origin.lng, FAST_RADIUS_KM)
     );
 
     if (candidates.length < FALLBACK_THRESHOLD) {
-      candidates = runMatch(idx.byId.values());
+      const globalKey = JSON.stringify([getStoreDatasetVersion(), productFilter, tokens]);
+      candidates = getGlobalSearchMatches(globalKey, () => runMatch(iterateSearchEntries()));
     }
 
     const withDist = candidates.map((s) => ({
@@ -393,8 +420,8 @@ export async function GET(request: NextRequest) {
   if (!Number.isFinite(radiusKm)) radiusKm = DEFAULT_RADIUS_KM;
   radiusKm = Math.min(Math.max(radiusKm, 0.1), MAX_RADIUS_KM);
 
-  /** 반경: 그리드 9버킷 후보만 거리 계산 — 기존 전 배열 map+filter 제거 */
-  const candidates = collectGridBucketStores(idx, origin.lat, origin.lng);
+  /** Load every grid cell intersecting the radius, then apply exact distance filtering. */
+  const candidates = getRadiusCandidates(origin.lat, origin.lng, radiusKm);
   const inRadius = candidates
     .map((s) => ({
       store: s,

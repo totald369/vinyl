@@ -1,6 +1,7 @@
 import fs from "fs";
 import path from "path";
-import { generateShortCode, isValidShortCode } from "@/lib/shortLink";
+import { isValidShortCode } from "@/lib/shortLink";
+import { generateShortCode } from "./generateShortCode";
 import { STORE_DATA_JSON_FILES } from "@/lib/storeDataSourceFiles";
 
 type StoreRow = Record<string, unknown> & { shortCode?: string };

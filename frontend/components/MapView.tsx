@@ -12,7 +12,11 @@ import {
   runKakaoMapsLoad
 } from "@/lib/kakao/createKakaoMap";
 import { pickStoreAtMapClick } from "@/lib/kakao/pickStoreAtMapClick";
-import { syncMarkersWithClusterer, type MarkerClustererLike } from "@/lib/kakao/markerCluster";
+import {
+  MAP_CLUSTER_MIN_LEVEL,
+  syncMarkersWithClusterer,
+  type MarkerClustererLike
+} from "@/lib/kakao/markerCluster";
 import {
   getStoreMarkerImages,
   isKakaoMapsConstructorsReady
@@ -42,7 +46,7 @@ const USER_MARKER_SIZE = 64;
 
 /** Before first bounds, cap markers so tiles + LCP stay ahead */
 const PRIORITIZE_BEFORE_BOUNDS = 40;
-/** Hard cap on markers per rebuild */
+/** Cap individual markers; clustered counts include all loaded stores in bounds. */
 const MAX_MAP_MARKERS = 240;
 
 type MapBoundsBox = { swLat: number; swLng: number; neLat: number; neLng: number };
@@ -50,7 +54,8 @@ type MapBoundsBox = { swLat: number; swLng: number; neLat: number; neLng: number
 function pickStoresForMapMarkers(
   stores: StoreData[],
   mapCenter: LatLng,
-  bounds: MapBoundsBox | null
+  bounds: MapBoundsBox | null,
+  clusterMode: boolean
 ): StoreData[] {
   const inPad = (lat: number, lng: number, b: MapBoundsBox) =>
     lat >= b.swLat && lat <= b.neLat && lng >= b.swLng && lng <= b.neLng;
@@ -81,7 +86,7 @@ function pickStoresForMapMarkers(
       .map((x) => x.s);
   }
 
-  if (pool.length > MAX_MAP_MARKERS) {
+  if (!clusterMode && pool.length > MAX_MAP_MARKERS) {
     pool = [...pool]
       .map((s) => ({
         s,
@@ -125,10 +130,12 @@ function MapViewInner({
   onSelectStoreRef.current = onSelectStore;
 
   const [mapBounds, setMapBounds] = useState<MapBoundsBox | null>(null);
+  const [clusterMode, setClusterMode] = useState(false);
   const [mapInstanceReady, setMapInstanceReady] = useState(false);
   const [markerSdkReady, setMarkerSdkReady] = useState(false);
   const idleBoundTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const idleHandlerRef = useRef<(() => void) | null>(null);
+  const zoomHandlerRef = useRef<(() => void) | null>(null);
   const idleAttachedRef = useRef(false);
   const firstIdleCleanupRef = useRef<(() => void) | null>(null);
 
@@ -144,8 +151,8 @@ function MapViewInner({
       mbSwLat != null && mbSwLng != null && mbNeLat != null && mbNeLng != null
         ? { swLat: mbSwLat, swLng: mbSwLng, neLat: mbNeLat, neLng: mbNeLng }
         : null;
-    return pickStoresForMapMarkers(stores, { lat: centerLat, lng: centerLng }, boundsBox);
-  }, [stores, centerLat, centerLng, mbSwLat, mbSwLng, mbNeLat, mbNeLng]);
+    return pickStoresForMapMarkers(stores, { lat: centerLat, lng: centerLng }, boundsBox, clusterMode);
+  }, [stores, centerLat, centerLng, mbSwLat, mbSwLng, mbNeLat, mbNeLng, clusterMode]);
 
   const visibleForMarkers = useMemo(() => {
     if (!selectedStoreId) return baseVisibleForMarkers;
@@ -153,8 +160,8 @@ function MapViewInner({
     if (!selected) return baseVisibleForMarkers;
     if (baseVisibleForMarkers.some((s) => s.id === selectedStoreId)) return baseVisibleForMarkers;
     const merged = [selected, ...baseVisibleForMarkers];
-    return merged.length > MAX_MAP_MARKERS ? merged.slice(0, MAX_MAP_MARKERS) : merged;
-  }, [baseVisibleForMarkers, selectedStoreId, stores]);
+    return !clusterMode && merged.length > MAX_MAP_MARKERS ? merged.slice(0, MAX_MAP_MARKERS) : merged;
+  }, [baseVisibleForMarkers, selectedStoreId, stores, clusterMode]);
 
   const storesPickRef = useRef<StoreData[]>(visibleForMarkers);
   storesPickRef.current = visibleForMarkers;
@@ -209,6 +216,11 @@ function MapViewInner({
       if (idleAttachedRef.current || !window.kakao?.maps) return;
       const kakao = window.kakao.maps;
       idleAttachedRef.current = true;
+
+      const onZoomChanged = () => setClusterMode(map.getLevel() >= MAP_CLUSTER_MIN_LEVEL);
+      zoomHandlerRef.current = onZoomChanged;
+      kakao.event.addListener(map, "zoom_changed", onZoomChanged);
+      onZoomChanged();
 
       const onIdle = () => {
         if (idleBoundTimerRef.current) clearTimeout(idleBoundTimerRef.current);
@@ -267,7 +279,8 @@ function MapViewInner({
         const best = pickStoreAtMapClick(
           map,
           mouseEvent.latLng,
-          storesPickRef.current,
+          // Clustered markers are hidden; only visible individual markers can open details.
+          storesPickRef.current.filter((store) => storeMarkersRef.current.get(store.id)?.getMap() === map),
           markerStackOrderRef.current,
           mapSizeRef.current
         );
@@ -340,6 +353,10 @@ function MapViewInner({
       if (map && h && typeof window !== "undefined" && window.kakao?.maps) {
         window.kakao.maps.event.removeListener(map, "idle", h);
       }
+      if (map && zoomHandlerRef.current && window.kakao?.maps) {
+        window.kakao.maps.event.removeListener(map, "zoom_changed", zoomHandlerRef.current);
+      }
+      zoomHandlerRef.current = null;
       idleAttachedRef.current = false;
       idleHandlerRef.current = null;
       clustererRef.current?.clear?.();
@@ -372,9 +389,6 @@ function MapViewInner({
     }
   }, [center.lat, center.lng, centerVersion, preferredMapLevel]);
 
-  const selectedStoreIdRef = useRef<string | null | undefined>(selectedStoreId);
-  selectedStoreIdRef.current = selectedStoreId;
-
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapInstanceReady || !markerSdkReady) return;
@@ -383,7 +397,7 @@ function MapViewInner({
     const kakao = window.kakao!.maps;
     const desired = new Set(visibleForMarkers.map((s) => s.id));
     const cur = storeMarkersRef.current;
-    const selId = selectedStoreIdRef.current;
+    const selId = selectedStoreId;
     const images = getStoreMarkerImages(activeFilter);
     if (!images.normal || !images.selected) {
       perfTimeEnd("[perf] map-markers-diff");
@@ -414,7 +428,6 @@ function MapViewInner({
 
       if (!marker) {
         marker = new kakao.Marker({
-          map,
           position: new kakao.LatLng(lat, lng),
           image,
           /** 지도 click 으로만 선택 — z-index 상단 마커가 클릭을 가로채지 않음 */
@@ -430,37 +443,19 @@ function MapViewInner({
       markerList.push(marker);
     }
 
-    syncMarkersWithClusterer(map, clustererRef, markerList, false);
+    // Keep the selected store visible even when its neighbours are clustered.
+    const selectedMarker = selId ? cur.get(selId) : undefined;
+    syncMarkersWithClusterer(
+      map,
+      clustererRef,
+      selectedMarker ? markerList.filter((marker) => marker !== selectedMarker) : markerList,
+      true,
+      { minLevel: MAP_CLUSTER_MIN_LEVEL }
+    );
+    selectedMarker?.setMap(map);
 
     perfTimeEnd("[perf] map-markers-diff");
-  }, [visibleForMarkers, activeFilter, mapInstanceReady, markerSdkReady, stores.length]);
-
-  const prevSelectedRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!mapInstanceReady || !markerSdkReady) return;
-    const cur = storeMarkersRef.current;
-    const images = getStoreMarkerImages(activeFilter);
-    if (!images.normal || !images.selected) return;
-    const prevId = prevSelectedRef.current;
-    const nextId = selectedStoreId ?? null;
-    if (prevId === nextId) return;
-
-    if (prevId) {
-      const prev = cur.get(prevId);
-      if (prev) {
-        prev.setImage(images.normal);
-        prev.setZIndex(1);
-      }
-    }
-    if (nextId) {
-      const next = cur.get(nextId);
-      if (next) {
-        next.setImage(images.selected);
-        next.setZIndex(100);
-      }
-    }
-    prevSelectedRef.current = nextId;
-  }, [selectedStoreId, activeFilter, mapInstanceReady, markerSdkReady]);
+  }, [visibleForMarkers, activeFilter, selectedStoreId, mapInstanceReady, markerSdkReady]);
 
   useEffect(() => {
     if (!mapRef.current || !mapInstanceReady || !markerSdkReady) return;

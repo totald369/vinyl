@@ -11,11 +11,12 @@ import { isValidShortCode } from "@/lib/shortLink";
 export const dynamic = "force-dynamic";
 
 type Props = {
-  params: { shortCode: string };
+  params: Promise<{ shortCode: string }>;
 };
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const raw = params.shortCode?.trim() ?? "";
+  const resolvedParams = await params;
+  const raw = resolvedParams.shortCode?.trim() ?? "";
   if (!isValidShortCode(raw)) {
     return { ...getHomePageMetadata(), robots: { index: false, follow: true } };
   }
@@ -31,7 +32,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 }
 
 export default async function ShortLinkPage({ params }: Props) {
-  const raw = params.shortCode?.trim() ?? "";
+  const resolvedParams = await params;
+  const raw = resolvedParams.shortCode?.trim() ?? "";
   if (!isValidShortCode(raw)) {
     redirect("/");
   }
