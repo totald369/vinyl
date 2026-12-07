@@ -4,6 +4,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PurchaseFeedbackCard } from "@/components/PurchaseFeedbackCard";
+import PurchaseFailureReasonModal from "@/components/PurchaseFailureReasonModal";
+import type { PurchaseFailureReasonInput } from "@/lib/purchaseFeedbackReasons";
 import StoreShareFallback from "@/components/StoreShareFallback";
 import { StoreProductChips } from "@/components/StoreProductChips";
 import { StoreData } from "@/hooks/useStores";
@@ -32,6 +34,8 @@ import { getShareButtonHint, shareStoreWithTracking } from "@/lib/storeShareClie
 type Props = {
   store: StoreData;
   onClose: () => void;
+  /** Home and regional lists keep this sheet mounted while hidden. */
+  isActive?: boolean;
   /** When set, directions can use "my location" as start */
   userLocation?: LatLng | null;
   /** After Kakao Maps SDK is ready, WGS84 routes use user location precisely */
@@ -48,6 +52,7 @@ type Props = {
 function StoreDetailSheetInner({
   store,
   onClose,
+  isActive = true,
   userLocation = null,
   kakaoMapsReady = true,
   isAugmentingDetail = false
@@ -62,8 +67,10 @@ function StoreDetailSheetInner({
     loading: boolean;
     submitted: boolean;
   }>({ success: 0, failure: 0, loading: true, submitted: false });
-  /** 연타·더블탭 시 API 두 번 호출 방지 (setState보다 먼저 동기적으로 막음) */
-  const purchaseFeedbackSubmitLockRef = useRef(false);
+  // Each visible store gets a new scope, so late responses cannot update another view.
+  const feedbackScopeRef = useRef<{ storeId: string; pending: boolean; version: number } | null>(null);
+  const [failureReasonStoreId, setFailureReasonStoreId] = useState<string | null>(null);
+  const [failureReasonError, setFailureReasonError] = useState<string | null>(null);
   const [purchaseFeedbackSubmitting, setPurchaseFeedbackSubmitting] = useState(false);
   const [shareFallback, setShareFallback] = useState<StoreShareFallbackPayload | null>(null);
 
@@ -97,147 +104,106 @@ function StoreDetailSheetInner({
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    purchaseFeedbackSubmitLockRef.current = false;
+    const scope = { storeId: store.id, pending: false, version: 0 };
+    feedbackScopeRef.current = isActive ? scope : null;
     setPurchaseFeedbackSubmitting(false);
+    setFailureReasonStoreId(null);
+    setFailureReasonError(null);
+    if (!isActive) return;
 
-    /**
-     * 변경 전: 시트가 열릴 때마다 loading=true 로 두고 매번 fetch → 동일 매장 재오픈도 RTT 만큼 지연.
-     * 변경 후: 메모리 캐시(30초 TTL) 히트 시 loading=false 로 즉시 본문 렌더,
-     *         백그라운드 SWR 갱신은 별도 fetch 로 진행.
-     */
     const cached = getCachedPurchaseFeedbackStats(store.id);
-    if (cached) {
-      setPurchaseFb({
-        success: cached.successCount,
-        failure: cached.failureCount,
-        loading: false,
-        submitted: hasSubmittedPurchaseFeedback(store.id)
-      });
-    } else {
-      setPurchaseFb((s) => ({ ...s, loading: true, submitted: hasSubmittedPurchaseFeedback(store.id) }));
-    }
-
+    setPurchaseFb({
+      success: cached?.successCount ?? 0,
+      failure: cached?.failureCount ?? 0,
+      loading: !cached,
+      submitted: hasSubmittedPurchaseFeedback(store.id)
+    });
     void getPurchaseFeedbackStats(store.id).then((stats) => {
-      if (cancelled) return;
+      // A GET started before a submission must not replace the submitted counts.
+      if (feedbackScopeRef.current !== scope || scope.version !== 0) return;
       setPurchaseFb({
         success: stats.successCount,
         failure: stats.failureCount,
         loading: false,
         submitted: hasSubmittedPurchaseFeedback(store.id)
       });
+    }).catch(() => {
+      if (feedbackScopeRef.current === scope) setPurchaseFb((s) => ({ ...s, loading: false }));
     });
     return () => {
-      cancelled = true;
+      if (feedbackScopeRef.current === scope) feedbackScopeRef.current = null;
     };
-  }, [store.id]);
+  }, [store.id, isActive]);
 
   const handlePurchaseFeedbackSubmit = useCallback(
-    async (type: PurchaseFeedbackType) => {
-      const feedbackLabel: "샀어요" | "못 샀어요" = type === "success" ? "샀어요" : "못 샀어요";
-      const basePurchaseFeedbackAnalytics = {
-        storeId: store.id,
-        storeName: store.name,
-        feedbackType: type,
-        feedbackLabel,
-        hasPhoneNumber: Boolean(store.phone?.trim()),
-        hasSpecialBag: store.hasSpecialBag,
-        hasTrashBag: store.hasTrashBag,
-        hasLargeWasteSticker: store.hasLargeWasteSticker
-      };
-
+    async (type: PurchaseFeedbackType, reason?: PurchaseFailureReasonInput) => {
+      const scope = feedbackScopeRef.current;
+      if (!isActive || !scope || scope.storeId !== store.id || scope.pending) return;
       if (hasSubmittedPurchaseFeedback(store.id)) {
+        setFailureReasonStoreId(null);
+        setPurchaseFb((s) => ({ ...s, submitted: true }));
         showToast("이미 알려주셨어요.");
-        trackPurchaseFeedbackEvent({
-          ...basePurchaseFeedbackAnalytics,
-          result: "duplicate",
-          isDuplicateAttempt: true
-        });
         return;
       }
-      if (purchaseFeedbackSubmitLockRef.current) {
+      if (type === "failure" && !reason) {
+        setFailureReasonError(null);
+        setFailureReasonStoreId(store.id);
         return;
       }
-      purchaseFeedbackSubmitLockRef.current = true;
+      scope.pending = true;
+      scope.version++;
       setPurchaseFeedbackSubmitting(true);
+      setFailureReasonError(null);
       try {
-        setPurchaseFb((s) => ({
-          ...s,
-          success: type === "success" ? s.success + 1 : s.success,
-          failure: type === "failure" ? s.failure + 1 : s.failure
-        }));
-        try {
-          const deviceKey = getOrCreateDeviceKey();
-          const res = await submitPurchaseFeedback(store.id, type, deviceKey);
-          if (res.persisted || res.duplicate) {
-            markPurchaseFeedbackSubmitted(store.id, res.feedbackType, res.submittedAt);
-            primePurchaseFeedbackStats(store.id, {
-              successCount: res.successCount,
-              failureCount: res.failureCount
-            });
-            setPurchaseFb((s) => ({
-              ...s,
-              success: res.successCount,
-              failure: res.failureCount,
-              submitted: true
-            }));
-            if (res.duplicate) showToast("이미 알려주셨어요.");
-            else showToast("알려줘서 고마워요!", "purchase");
-            trackPurchaseFeedbackEvent({
-              ...basePurchaseFeedbackAnalytics,
-              result: res.duplicate ? "duplicate" : "success",
-              isDuplicateAttempt: res.duplicate
-            });
-          } else {
-            setPurchaseFb((s) => ({
-              ...s,
-              success: type === "success" ? Math.max(0, s.success - 1) : s.success,
-              failure: type === "failure" ? Math.max(0, s.failure - 1) : s.failure,
-              submitted: hasSubmittedPurchaseFeedback(store.id)
-            }));
-            showToast("반영에 실패했어요. 잠시 후 다시 시도해주세요.");
-            trackPurchaseFeedbackEvent({
-              ...basePurchaseFeedbackAnalytics,
-              result: "error",
-              isDuplicateAttempt: false,
-              errorMessage: "not_persisted"
-            });
-          }
-        } catch (e) {
-          if (process.env.NODE_ENV === "development") {
-            console.error("[handlePurchaseFeedbackSubmit]", e);
-          }
-          setPurchaseFb((s) => ({
-            ...s,
-            success: type === "success" ? Math.max(0, s.success - 1) : s.success,
-            failure: type === "failure" ? Math.max(0, s.failure - 1) : s.failure
-          }));
-          const devHint =
-            process.env.NODE_ENV === "development" && e instanceof Error && e.message
-              ? ` (${e.message})`
-              : "";
-          showToast(`반영에 실패했어요. 잠시 후 다시 시도해주세요.${devHint}`);
+        const res = await submitPurchaseFeedback(store.id, type, getOrCreateDeviceKey(), reason);
+        markPurchaseFeedbackSubmitted(store.id, res.feedbackType, res.submittedAt);
+        primePurchaseFeedbackStats(store.id, {
+          successCount: res.successCount,
+          failureCount: res.failureCount
+        });
+        // Analytics only describes a newly persisted answer, never modal opens/cancels.
+        if (res.persisted) {
           trackPurchaseFeedbackEvent({
-            ...basePurchaseFeedbackAnalytics,
-            result: "error",
-            isDuplicateAttempt: false,
-            errorMessage: e instanceof Error ? e.message : "unknown_error"
+            storeId: store.id,
+            storeName: store.name,
+            feedbackType: type,
+            feedbackLabel: type === "success" ? "샀어요" : "못 샀어요",
+            hasPhoneNumber: Boolean(store.phone?.trim()),
+            hasSpecialBag: store.hasSpecialBag,
+            hasTrashBag: store.hasTrashBag,
+            hasLargeWasteSticker: store.hasLargeWasteSticker,
+            failureReason: type === "failure" ? reason?.failureReason : undefined,
+            result: "success",
+            isDuplicateAttempt: false
           });
         }
+        const activeScope = feedbackScopeRef.current;
+        if (!activeScope || activeScope.storeId !== store.id) return;
+        // Reopening this same store during a request must also receive the saved counts.
+        // A newer request owns its own loading state, which this response never clears.
+        activeScope.version++;
+        setPurchaseFb({
+          success: res.successCount,
+          failure: res.failureCount,
+          loading: false,
+          submitted: true
+        });
+        setFailureReasonStoreId(null);
+        if (res.duplicate) showToast("이미 알려주셨어요.");
+        else showToast("알려줘서 고마워요!", "purchase");
+      } catch (error) {
+        if (feedbackScopeRef.current !== scope) return;
+        const message = error instanceof Error && error.message === "rate_limited"
+          ? "잠시 요청이 많아요. 1분 뒤 다시 알려주세요."
+          : "저장하지 못했어요. 잠시 후 다시 시도해주세요.";
+        if (type === "failure") setFailureReasonError(message);
+        else showToast(message);
       } finally {
-        purchaseFeedbackSubmitLockRef.current = false;
-        setPurchaseFeedbackSubmitting(false);
+        scope.pending = false;
+        if (feedbackScopeRef.current === scope) setPurchaseFeedbackSubmitting(false);
       }
     },
-    [
-      showToast,
-      store.id,
-      store.name,
-      store.phone,
-      store.hasTrashBag,
-      store.hasSpecialBag,
-      store.hasLargeWasteSticker
-    ]
+    [isActive, showToast, store.id, store.name, store.phone, store.hasTrashBag, store.hasSpecialBag, store.hasLargeWasteSticker]
   );
 
   const addressLine = (() => {
@@ -494,6 +460,19 @@ function StoreDetailSheetInner({
         </div>
       </section>
 
+      {isActive && failureReasonStoreId === store.id ? (
+        <PurchaseFailureReasonModal
+          key={store.id}
+          storeName={store.name}
+          isSubmitting={purchaseFeedbackSubmitting}
+          error={failureReasonError}
+          onClose={() => {
+            if (!feedbackScopeRef.current?.pending) setFailureReasonStoreId(null);
+          }}
+          onSubmit={(reason) => void handlePurchaseFeedbackSubmit("failure", reason)}
+        />
+      ) : null}
+
       {toast ? (
         <div
           className="pointer-events-none fixed bottom-[max(100px,calc(18dvh+env(safe-area-inset-bottom,0px)))] left-1/2 z-toast max-w-[min(90vw,320px)] -translate-x-1/2"
@@ -532,6 +511,7 @@ export default memo(
   StoreDetailSheetInner,
   (prev, next) =>
     prev.store.id === next.store.id &&
+    prev.isActive === next.isActive &&
     prev.isAugmentingDetail === next.isAugmentingDetail &&
     prev.kakaoMapsReady === next.kakaoMapsReady &&
     prev.userLocation?.lat === next.userLocation?.lat &&

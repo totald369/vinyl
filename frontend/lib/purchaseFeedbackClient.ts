@@ -1,4 +1,5 @@
 import type { PurchaseFeedbackType } from "@/lib/purchaseFeedbackStorage";
+import type { PurchaseFailureReasonInput } from "@/lib/purchaseFeedbackReasons";
 
 export type PurchaseFeedbackStats = {
   successCount: number;
@@ -23,6 +24,7 @@ type StatsCacheEntry = { ts: number; data: PurchaseFeedbackStats };
 const STATS_TTL_MS = 30_000;
 const statsCache = new Map<string, StatsCacheEntry>();
 const statsInflight = new Map<string, Promise<PurchaseFeedbackStats>>();
+const statsEpoch = new Map<string, number>();
 
 export function getCachedPurchaseFeedbackStats(storeId: string): PurchaseFeedbackStats | null {
   const e = statsCache.get(storeId);
@@ -32,6 +34,7 @@ export function getCachedPurchaseFeedbackStats(storeId: string): PurchaseFeedbac
 }
 
 export function primePurchaseFeedbackStats(storeId: string, data: PurchaseFeedbackStats): void {
+  statsEpoch.set(storeId, (statsEpoch.get(storeId) ?? 0) + 1);
   statsCache.set(storeId, { ts: Date.now(), data });
 }
 
@@ -56,8 +59,10 @@ async function fetchPurchaseFeedbackStatsRaw(storeId: string): Promise<PurchaseF
 export async function getPurchaseFeedbackStats(storeId: string): Promise<PurchaseFeedbackStats> {
   const pending = statsInflight.get(storeId);
   if (pending) return pending;
+  const epoch = statsEpoch.get(storeId) ?? 0;
   const p = fetchPurchaseFeedbackStatsRaw(storeId)
     .then((data) => {
+      if ((statsEpoch.get(storeId) ?? 0) !== epoch) return statsCache.get(storeId)?.data ?? data;
       primePurchaseFeedbackStats(storeId, data);
       return data;
     })
@@ -86,12 +91,13 @@ export function prefetchPurchaseFeedbackStats(storeId: string): void {
 export async function submitPurchaseFeedback(
   storeId: string,
   feedbackType: PurchaseFeedbackType,
-  deviceKey: string
+  deviceKey: string,
+  reason?: PurchaseFailureReasonInput
 ): Promise<PurchaseFeedbackSubmitResult> {
   const res = await fetch(`/api/stores/${encodeURIComponent(storeId)}/purchase-feedback`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ feedbackType, deviceKey })
+    body: JSON.stringify({ feedbackType, deviceKey, ...(feedbackType === "failure" ? reason : {}) })
   });
   const json = (await res.json().catch(() => null)) as unknown;
   const row = json && typeof json === "object" ? json as Record<string, unknown> : null;

@@ -2,6 +2,7 @@
 
 import { sendGtagEvent, type GtagCustomEventName } from "@/lib/gtag";
 import type { PurchaseFeedbackType } from "@/lib/purchaseFeedbackStorage";
+import type { PurchaseFailureReason } from "@/lib/purchaseFeedbackReasons";
 
 export type ShareAnalyticsEventName =
   | "share_store_attempt"
@@ -161,6 +162,7 @@ export type TrackPurchaseFeedbackParams = {
   hasTrashBag: boolean;
   hasLargeWasteSticker: boolean;
   errorMessage?: string;
+  failureReason?: PurchaseFailureReason;
 };
 
 export function trackPurchaseFeedbackEvent(params: TrackPurchaseFeedbackParams): void {
@@ -183,6 +185,10 @@ export function trackPurchaseFeedbackEvent(params: TrackPurchaseFeedbackParams):
   };
 
   const safeErr = sanitizePurchaseFeedbackErrorMessage(params.errorMessage);
+  // Only the fixed reason code is sent to analytics; free-text details stay private.
+  if (params.feedbackType === "failure" && params.result === "success" && params.failureReason) {
+    gtagPayload.failure_reason = params.failureReason;
+  }
   if (params.result === "error" && safeErr) {
     gtagPayload.error_message = safeErr;
   }

@@ -117,11 +117,53 @@ async function main() {
     assert.deepEqual(await response.json(), {
       successCount: 3, failureCount: 1, persisted: true, duplicate: false, submittedAt, feedbackType: "success"
     });
-    assert.equal(calls[0].name, "submit_purchase_feedback");
+    assert.equal(calls[0].name, "submit_purchase_feedback_with_reason");
+    assert.equal(calls[0].args.p_failure_reason, null);
+    assert.equal(calls[0].args.p_failure_reason_detail, null);
     assert.match(String(calls[0].args.p_source_hash), /^[a-f0-9]{64}$/);
     assert.ok(!JSON.stringify(calls).includes("203.0.113.42"));
     assert.ok(!JSON.stringify(calls).includes("local-test-only-secret"));
     assert.equal(calls[0].args.p_device_key, validBody.deviceKey);
+  });
+
+  await verify("each failure reason reaches the private RPC and detail is trimmed only for other", async () => {
+    for (const reason of ["out_of_stock", "not_sold", "closed", "size_or_district_mismatch", "other"]) {
+      const { handlers, calls } = harness({ ...created, feedbackType: "failure", failure_reason_detail: "private" });
+      const response = await handlers.POST(request({
+        ...validBody, feedbackType: "failure", failureReason: reason,
+        ...(reason === "other" ? { failureReasonDetail: "  결제가 안 됐어요  " } : {})
+      }), "valid");
+      assert.equal(response.status, 200);
+      assert.equal(calls[0].name, "submit_purchase_feedback_with_reason");
+      assert.equal(calls[0].args.p_failure_reason, reason);
+      assert.equal(calls[0].args.p_failure_reason_detail, reason === "other" ? "결제가 안 됐어요" : null);
+      assert.deepEqual(await response.json(), {
+        successCount: 3, failureCount: 1, persisted: true, duplicate: false, submittedAt, feedbackType: "failure"
+      });
+    }
+  });
+
+  await verify("failure reasons are required, constrained and never accepted on successful purchases", async () => {
+    const { handlers, calls } = harness();
+    const failure = { ...validBody, feedbackType: "failure" };
+    const invalid = [
+      failure, { ...failure, failureReason: null }, { ...failure, failureReason: "unknown" },
+      { ...failure, failureReason: ["closed"] },
+      { ...failure, failureReason: "other" },
+      { ...failure, failureReason: "other", failureReasonDetail: "   " },
+      { ...failure, failureReason: "other", failureReasonDetail: 7 },
+      { ...failure, failureReason: "other", failureReasonDetail: "가".repeat(201) },
+      { ...failure, failureReason: "other", failureReasonDetail: "hello\u0000world" },
+      { ...failure, failureReason: "closed", failureReasonDetail: "extra" },
+      { ...validBody, failureReason: "closed" },
+      { ...validBody, failureReasonDetail: "extra" },
+      { ...validBody, failureReason: null }
+    ];
+    for (const body of invalid) assert.equal((await handlers.POST(request(body), "valid")).status, 400);
+    assert.equal(calls.length, 0);
+    const boundary = await handlers.POST(request({ ...failure, failureReason: "other", failureReasonDetail: "가".repeat(200) }), "valid");
+    assert.equal(boundary.status, 200);
+    assert.equal(calls.length, 1);
   });
 
   await verify("server duplicates carry the original time/type and authoritative counts", async () => {

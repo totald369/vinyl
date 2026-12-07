@@ -587,6 +587,7 @@ export default function HomeClient({
               aria-hidden={sheetView !== "detail"}
             >
               <StoreDetailSheet
+                isActive={sheetView === "detail"}
                 store={selectedStore}
                 onClose={handleCloseDetail}
                 userLocation={permission === "granted" && userLocation ? userLocation : null}

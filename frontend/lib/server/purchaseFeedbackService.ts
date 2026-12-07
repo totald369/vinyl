@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { isIP } from "node:net";
+import { isPurchaseFailureReason, PURCHASE_FAILURE_REASON_DETAIL_MAX_LENGTH } from "../purchaseFeedbackReasons";
 
 type RpcResult = { data: unknown; error: { code?: string } | null };
 export type PurchaseFeedbackBackend = {
@@ -151,16 +152,43 @@ export function createPurchaseFeedbackHandlers(dependencies: Dependencies) {
         if (typeof deviceKey !== "string" || !/^[A-Za-z0-9_-]{8,128}$/.test(deviceKey)) {
           throw new RequestError(400, "invalid_device_key");
         }
+        let failureReason: string | null = null;
+        let failureReasonDetail: string | null = null;
+        if (feedbackType === "success") {
+          if (body.failureReason !== undefined || body.failureReasonDetail !== undefined) {
+            throw new RequestError(400, "unexpected_failure_reason");
+          }
+        } else {
+          if (!isPurchaseFailureReason(body.failureReason)) {
+            throw new RequestError(400, "invalid_failure_reason");
+          }
+          failureReason = body.failureReason;
+          if (failureReason === "other") {
+            if (typeof body.failureReasonDetail !== "string") {
+              throw new RequestError(400, "invalid_failure_reason_detail");
+            }
+            failureReasonDetail = body.failureReasonDetail.trim();
+            if (!failureReasonDetail ||
+              Array.from(failureReasonDetail).length > PURCHASE_FAILURE_REASON_DETAIL_MAX_LENGTH ||
+              /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(failureReasonDetail)) {
+              throw new RequestError(400, "invalid_failure_reason_detail");
+            }
+          } else if (body.failureReasonDetail !== undefined) {
+            throw new RequestError(400, "unexpected_failure_reason_detail");
+          }
+        }
         const backend = await prepare(storeId);
         const source = dependencies.getRequestSource(request);
         if (!source || !backend.rateLimitSecret) throw new RequestError(503, "feedback_unavailable");
         const sourceHash = createHmac("sha256", backend.rateLimitSecret)
           .update(`purchase-feedback:source:v1:${source}`).digest("hex");
-        const result = await backend.rpc("submit_purchase_feedback", {
+        const result = await backend.rpc("submit_purchase_feedback_with_reason", {
           p_store_id: storeId,
           p_feedback_type: feedbackType,
           p_device_key: deviceKey,
-          p_source_hash: sourceHash
+          p_source_hash: sourceHash,
+          p_failure_reason: failureReason,
+          p_failure_reason_detail: failureReasonDetail
         });
         if (result.error || !result.data || typeof result.data !== "object") throw new Error("submit_failed");
         const row = result.data as Record<string, unknown>;

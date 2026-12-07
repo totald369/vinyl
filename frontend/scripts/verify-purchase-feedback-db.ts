@@ -23,6 +23,14 @@ async function main() {
     );
     return result.rows[0].result;
   };
+  const reasonRpc = async (store: string, device: string, reason: string | null, detail: string | null = null,
+    type = "failure", source = "3".repeat(64)) => {
+    const result = await db.query<{ result: Record<string, unknown> }>(
+      "select public.submit_purchase_feedback_with_reason($1, $2, $3, $4, $5, $6) as result",
+      [store, type, device, source, reason, detail]
+    );
+    return result.rows[0].result;
+  };
   try {
     await db.exec(`
       create role anon;
@@ -169,6 +177,105 @@ async function main() {
       await db.exec(readFileSync(resolve("../backend/supabase/migrations/0005_purchase_feedback_private.sql"), "utf8"));
       await asRole("anon", () => assert.rejects(db.query("select device_key from public.purchase_feedbacks"), /permission denied/));
     });
+    await db.exec(readFileSync(resolve("../backend/supabase/migrations/0007_purchase_feedback_failure_reasons.sql"), "utf8"));
+
+    await verify("reason migration preserves historical records and the deployed four-argument RPC", async () => {
+      const rows = await db.query<{ failure_reason: unknown; failure_reason_detail: unknown }>(
+        "select failure_reason, failure_reason_detail from public.purchase_feedbacks where store_id='legacy'"
+      );
+      assert.equal(rows.rows.length, 3);
+      assert.ok(rows.rows.every((row) => row.failure_reason === null && row.failure_reason_detail === null));
+      const legacy = await asRole("service_role", () => rpc("legacy-api-store", "legacy-api-device", "4".repeat(64), "failure"));
+      assert.equal(legacy.status, "created");
+      assert.equal(legacy.failureCount, 1);
+    });
+
+    await verify("all five reasons are saved atomically with their failure and counted once", async () => {
+      const reasons = ["out_of_stock", "not_sold", "closed", "size_or_district_mismatch", "other"];
+      for (const [index, reason] of reasons.entries()) {
+        const detail = reason === "other" ? "결제가 안 됐어요" : null;
+        const result = await asRole("service_role", () => reasonRpc(`reason-${index}`, `reason-device-${index}`, reason, detail));
+        assert.equal(result.status, "created");
+        assert.equal(result.failureCount, 1);
+        const stored = await db.query<{ feedback_type: string; failure_reason: string; failure_reason_detail: string | null }>(
+          "select feedback_type, failure_reason, failure_reason_detail from public.purchase_feedbacks where store_id=$1", [`reason-${index}`]
+        );
+        assert.deepEqual(stored.rows, [{ feedback_type: "failure", failure_reason: reason, failure_reason_detail: detail }]);
+      }
+      const success = await asRole("service_role", () => reasonRpc("reason-success", "reason-success-device", null, null, "success"));
+      assert.equal(success.status, "created");
+      assert.equal(success.successCount, 1);
+    });
+
+    await verify("reason duplicates preserve original reason, time and counts across legacy and new APIs", async () => {
+      const first = await asRole("service_role", () => reasonRpc("reason-dedup", "reason-dedup-device", "out_of_stock", null, "failure", "5".repeat(64)));
+      const duplicate = await asRole("service_role", () => reasonRpc("reason-dedup", "reason-dedup-device", "other", "재전송", "failure", "6".repeat(64)));
+      const legacyDuplicate = await asRole("service_role", () => rpc("reason-dedup", "reason-dedup-device", "7".repeat(64), "success"));
+      for (const result of [duplicate, legacyDuplicate]) {
+        assert.equal(result.status, "duplicate");
+        assert.equal(result.submittedAt, first.submittedAt);
+        assert.equal(result.feedbackType, "failure");
+        assert.equal(result.failureCount, 1);
+      }
+      const rows = await db.query<{ failure_reason: string; failure_reason_detail: unknown }>(
+        "select failure_reason, failure_reason_detail from public.purchase_feedbacks where store_id='reason-dedup'"
+      );
+      assert.deepEqual(rows.rows, [{ failure_reason: "out_of_stock", failure_reason_detail: null }]);
+      const oldFirst = await asRole("service_role", () => rpc("old-first", "old-first-device", "8".repeat(64), "failure"));
+      const newDuplicate = await asRole("service_role", () => reasonRpc("old-first", "old-first-device", "closed", null, "failure", "8".repeat(64)));
+      assert.equal(newDuplicate.status, "duplicate");
+      assert.equal(newDuplicate.submittedAt, oldFirst.submittedAt);
+    });
+
+    await verify("reason validation rejects missing, invalid, excessive, or mismatched inputs before insert", async () => {
+      const invalid: Array<[string, string | null, string | null]> = [
+        ["failure", null, null], ["failure", "unknown", null], ["failure", "other", null],
+        ["failure", "other", ""], ["failure", "other", "   "], ["failure", "other", "가".repeat(201)],
+        ["failure", "other", " abc "], ["failure", "other", "a\u0001b"],
+        ["failure", "closed", "extra"], ["success", "closed", null], ["success", null, "extra"]
+      ];
+      for (const [type, reason, detail] of invalid) {
+        await asRole("service_role", () => assert.rejects(reasonRpc("invalid-reason", "invalid-reason-device", reason, detail, type), /invalid_failure_reason/));
+      }
+      const missing = await db.query("select id from public.purchase_feedbacks where store_id='invalid-reason'");
+      assert.equal(missing.rows.length, 0);
+      assert.equal((await asRole("service_role", () => reasonRpc("boundary-reason", "boundary-reason-device", "other", "가".repeat(200), "failure", "9".repeat(64)))).status, "created");
+    });
+
+    await verify("table constraints protect reason consistency even outside the submission RPC", async () => {
+      for (const [type, reason, detail] of [
+        ["success", "closed", null], ["failure", "unknown", null], ["failure", "other", null],
+        ["failure", null, "extra"], ["failure", "closed", "extra"], ["failure", "other", " "]
+      ]) {
+        await assert.rejects(db.query(
+          "insert into public.purchase_feedbacks (store_id,feedback_type,device_key,failure_reason,failure_reason_detail) values ('constraint-check',$1,'constraint-device',$2,$3)",
+          [type, reason, detail]
+        ), /purchase_feedback_failure_reason_valid/);
+      }
+    });
+
+    await verify("new and legacy APIs share the same device rate limit", async () => {
+      for (let i = 0; i < 6; i++) {
+        const result = await asRole("service_role", () => i % 2 === 0
+          ? reasonRpc(`mixed-rate-${i}`, "mixed-rate-device", "closed", null, "failure", "a".repeat(64))
+          : rpc(`mixed-rate-${i}`, "mixed-rate-device", "a".repeat(64)));
+        assert.equal(result.status, "created");
+      }
+      assert.equal((await asRole("service_role", () => reasonRpc("mixed-rate-last", "mixed-rate-device", "closed", null, "failure", "b".repeat(64)))).status, "rate_limited");
+    });
+
+    await verify("reason data and the new RPC remain private, including after a migration rerun", async () => {
+      await db.exec(readFileSync(resolve("../backend/supabase/migrations/0007_purchase_feedback_failure_reasons.sql"), "utf8"));
+      for (const role of ["anon", "authenticated"] as const) {
+        await asRole(role, async () => {
+          await assert.rejects(db.query("select failure_reason, failure_reason_detail from public.purchase_feedbacks"), /permission denied/);
+          await assert.rejects(reasonRpc("private-test", "private-test-device", "closed"), /permission denied/);
+        });
+      }
+      const aggregate = await asRole("service_role", () => db.query<{ result: unknown }>("select public.purchase_feedback_stats('reason-4') as result"));
+      assert.deepEqual(aggregate.rows[0].result, { successCount: 0, failureCount: 1 });
+    });
+
     console.log(`PASS: ${passed} purchase-feedback PostgreSQL contracts (local PGlite)`);
   } finally {
     await db.close();

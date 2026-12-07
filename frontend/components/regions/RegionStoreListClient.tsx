@@ -1007,6 +1007,7 @@ export default function RegionStoreListClient({ leaf, slugSegments }: Props) {
               aria-hidden={sheetView !== "detail"}
             >
               <StoreDetailSheet
+                isActive={sheetView === "detail"}
                 store={selectedStore}
                 onClose={handleCloseDetailSheet}
                 userLocation={permission === "granted" && userLocation ? userLocation : null}
