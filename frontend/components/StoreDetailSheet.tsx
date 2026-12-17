@@ -4,6 +4,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PurchaseFeedbackCard } from "@/components/PurchaseFeedbackCard";
+import { PurchaseFailureNotices } from "@/components/PurchaseFailureNotices";
 import PurchaseFailureReasonModal from "@/components/PurchaseFailureReasonModal";
 import type { PurchaseFailureReasonInput } from "@/lib/purchaseFeedbackReasons";
 import StoreShareFallback from "@/components/StoreShareFallback";
@@ -20,7 +21,8 @@ import {
   getCachedPurchaseFeedbackStats,
   getPurchaseFeedbackStats,
   primePurchaseFeedbackStats,
-  submitPurchaseFeedback
+  submitPurchaseFeedback,
+  type PurchaseFeedbackStats
 } from "@/lib/purchaseFeedbackClient";
 import { getOrCreateDeviceKey } from "@/lib/purchaseFeedbackDeviceKey";
 import {
@@ -61,12 +63,11 @@ function StoreDetailSheetInner({
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [scrolling, setScrolling] = useState(false);
   const [toast, setToast] = useState<{ message: string; variant: "default" | "purchase" } | null>(null);
-  const [purchaseFb, setPurchaseFb] = useState<{
-    success: number;
-    failure: number;
+  const [purchaseFb, setPurchaseFb] = useState<PurchaseFeedbackStats & {
+    storeId: string;
     loading: boolean;
     submitted: boolean;
-  }>({ success: 0, failure: 0, loading: true, submitted: false });
+  }>({ storeId: store.id, successCount: 0, failureCount: 0, loading: true, submitted: false });
   // Each visible store gets a new scope, so late responses cannot update another view.
   const feedbackScopeRef = useRef<{ storeId: string; pending: boolean; version: number } | null>(null);
   const [failureReasonStoreId, setFailureReasonStoreId] = useState<string | null>(null);
@@ -113,8 +114,8 @@ function StoreDetailSheetInner({
 
     const cached = getCachedPurchaseFeedbackStats(store.id);
     setPurchaseFb({
-      success: cached?.successCount ?? 0,
-      failure: cached?.failureCount ?? 0,
+      storeId: store.id,
+      ...(cached ?? { successCount: 0, failureCount: 0 }),
       loading: !cached,
       submitted: hasSubmittedPurchaseFeedback(store.id)
     });
@@ -122,8 +123,8 @@ function StoreDetailSheetInner({
       // A GET started before a submission must not replace the submitted counts.
       if (feedbackScopeRef.current !== scope || scope.version !== 0) return;
       setPurchaseFb({
-        success: stats.successCount,
-        failure: stats.failureCount,
+        storeId: store.id,
+        ...stats,
         loading: false,
         submitted: hasSubmittedPurchaseFeedback(store.id)
       });
@@ -157,10 +158,12 @@ function StoreDetailSheetInner({
       try {
         const res = await submitPurchaseFeedback(store.id, type, getOrCreateDeviceKey(), reason);
         markPurchaseFeedbackSubmitted(store.id, res.feedbackType, res.submittedAt);
-        primePurchaseFeedbackStats(store.id, {
+        const stats = {
           successCount: res.successCount,
-          failureCount: res.failureCount
-        });
+          failureCount: res.failureCount,
+          failureReasons: res.failureReasons
+        };
+        primePurchaseFeedbackStats(store.id, stats);
         // Analytics only describes a newly persisted answer, never modal opens/cancels.
         if (res.persisted) {
           trackPurchaseFeedbackEvent({
@@ -183,8 +186,8 @@ function StoreDetailSheetInner({
         // A newer request owns its own loading state, which this response never clears.
         activeScope.version++;
         setPurchaseFb({
-          success: res.successCount,
-          failure: res.failureCount,
+          storeId: store.id,
+          ...stats,
           loading: false,
           submitted: true
         });
@@ -413,12 +416,16 @@ function StoreDetailSheetInner({
             )}
           </div>
 
-          {!isAugmentingDetail ? (
+          {isActive && !isAugmentingDetail && purchaseFb.storeId === store.id && purchaseFb.failureReasons?.length ? (
+            <PurchaseFailureNotices notices={purchaseFb.failureReasons} />
+          ) : null}
+
+          {!isAugmentingDetail && purchaseFb.storeId === store.id ? (
             <PurchaseFeedbackCard
               storeId={store.id}
-              successCount={purchaseFb.success}
-              failureCount={purchaseFb.failure}
-              showCountRows={purchaseFb.success + purchaseFb.failure > 0}
+              successCount={purchaseFb.successCount}
+              failureCount={purchaseFb.failureCount}
+              showCountRows={purchaseFb.successCount + purchaseFb.failureCount > 0}
               isLoading={purchaseFb.loading}
               isSubmitting={purchaseFeedbackSubmitting}
               hasSubmitted={purchaseFb.submitted}

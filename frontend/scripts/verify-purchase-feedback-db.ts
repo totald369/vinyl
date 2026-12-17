@@ -276,6 +276,130 @@ async function main() {
       assert.deepEqual(aggregate.rows[0].result, { successCount: 0, failureCount: 1 });
     });
 
+    await db.exec(readFileSync(resolve("supabase/reports_schema.sql"), "utf8"));
+    await db.exec(readFileSync(resolve("../backend/supabase/migrations/0006_reports_submission_security.sql"), "utf8"));
+    const noticesSql = readFileSync(resolve("../backend/supabase/migrations/0008_purchase_failure_notices.sql"), "utf8");
+    await db.exec(noticesSql);
+    const reportRpc = async (store: string, device: string, reason: string) =>
+      (await db.query<{ result: Record<string, unknown> }>(
+        "select public.submit_purchase_feedback_report($1,$2,$3,$4,$5,$6) as result",
+        [store, device, "0".repeat(64), reason, "검증 매장", "서울특별시 검증로 1"]
+      )).rows[0].result;
+    const queueReports = async (store: string) =>
+      (await db.query<{ added: number }>(
+        "select public.queue_purchase_feedback_reports($1,$2,$3) as added", [store, "기존 매장", "검증로 10"]
+      )).rows[0].added;
+    const stats = async (store: string) =>
+      (await db.query<{ result: {
+        successCount: number; failureCount: number; failureReasons: { reason: string; expiresAt: string | null }[]
+      } }>("select public.purchase_feedback_stats($1) as result", [store])).rows[0].result;
+
+    await verify("pinned reasons survive the count window, temporary reasons expire 168h after the latest matching report", async () => {
+      await db.exec(`
+        insert into public.purchase_feedbacks(store_id,feedback_type,failure_reason,failure_reason_detail,created_at) values
+          ('windows','failure','not_sold',null,now()-interval '2 years'),
+          ('windows','failure','closed',null,now()-interval '90 days'),
+          ('windows','failure','closed',null,now()-interval '10 days'),
+          ('windows','failure','out_of_stock',null,now()-interval '168 hours'),
+          ('windows','failure','size_or_district_mismatch',null,now()-interval '9 days'),
+          ('windows','failure','size_or_district_mismatch',null,now()-interval '167 hours 59 minutes'),
+          ('windows','failure','other','이전 내용',now()-interval '5 days'),
+          ('windows','failure','other','비공개 내용',now()-interval '4 days'),
+          ('windows','success',null,null,now()-interval '1 hour'),
+          ('unrelated','failure','out_of_stock',null,now());
+      `);
+      const result = await asRole("service_role", () => stats("windows"));
+      assert.equal(result.successCount, 1);
+      assert.equal(result.failureCount, 0);
+      const expected = await db.query<{ reason: string; expiry: Date }>(`
+        select failure_reason as reason, max(created_at) + interval '168 hours' as expiry
+        from public.purchase_feedbacks where store_id='windows' and failure_reason in ('other','size_or_district_mismatch')
+        group by failure_reason
+      `);
+      assert.deepEqual(result.failureReasons.map((r) => r.reason).sort(), ["closed", "not_sold", "other", "size_or_district_mismatch"]);
+      for (const notice of result.failureReasons) {
+        const expiry = expected.rows.find((row) => row.reason === notice.reason)?.expiry;
+        assert.deepEqual(Object.keys(notice).sort(), ["expiresAt", "reason"]);
+        if (expiry) assert.equal(Date.parse(String(notice.expiresAt)), expiry.getTime());
+        else assert.equal(notice.expiresAt, null);
+      }
+      assert.deepEqual(await asRole("service_role", () => stats("legacy")), { successCount: 1, failureCount: 0, failureReasons: [] });
+    });
+
+    await verify("only new fixed-reason feedback creates a matching private pending edit request", async () => {
+      for (const [reason, label] of [["closed", "가게가 없어졌거나 문을 닫았어요"], ["not_sold", "원래 안 판대요"]]) {
+        const store = `report:${reason}`;
+        const device = `report-device-${reason}`;
+        const result = await asRole("service_role", () => reportRpc(store, device, reason));
+        assert.equal(result.status, "created");
+        assert.equal(result.failureCount, 1);
+        assert.deepEqual(result.failureReasons, [{ reason, expiresAt: null }]);
+        const duplicate = await asRole("service_role", () => reportRpc(store, device, reason === "closed" ? "not_sold" : "closed"));
+        assert.equal(duplicate.status, "duplicate");
+        assert.deepEqual(duplicate.failureReasons, result.failureReasons);
+        const { rows } = await db.query<{ message: string }>(`
+          select r.message from public.reports r join public.purchase_feedbacks f on f.id=r.purchase_feedback_id
+          where r.store_id=$1 and f.store_id=r.store_id and r.name='검증 매장' and r.road_address='서울특별시 검증로 1'
+            and r.status='pending' and r.report_type='edit_request' and f.failure_reason=$2
+        `, [store, reason]);
+        assert.equal(rows.length, 1);
+        assert.ok(rows[0].message.includes(label));
+        assert.ok(!rows[0].message.includes(device));
+      }
+      assert.equal((await db.query("select id from public.reports")).rows.length, 2);
+    });
+
+    await verify("temporary submissions, duplicates of successful purchases and rate limits leave no correction reports", async () => {
+      await asRole("service_role", async () => {
+        await assert.rejects(reportRpc("skip-report", "invalid-device", "out_of_stock"), /invalid_failure_reason/);
+        const other = await reasonRpc("skip-report", "other-device", "other", "비공개 사유");
+        assert.equal(other.status, "created");
+        assert.ok(!JSON.stringify(other).includes("비공개 사유"));
+        assert.equal(await queueReports("skip-report"), 0);
+        assert.equal((await rpc("skip-report", "success-device")).status, "created");
+        assert.equal((await reportRpc("skip-report", "success-device", "closed")).status, "duplicate");
+        for (let i = 0; i < 6; i++) await rpc(`used-${i}`, "report-rate-device", "0".repeat(64));
+        assert.equal((await reportRpc("skip-report", "report-rate-device", "not_sold")).status, "rate_limited");
+      });
+      assert.equal((await db.query("select id from public.reports where store_id='skip-report'")).rows.length, 0);
+    });
+
+    await verify("a report write failure rolls back the feedback, and retry can save both", async () => {
+      await db.exec("alter table public.reports add constraint simulate_failure check (store_id <> 'atomic')");
+      await asRole("service_role", () => assert.rejects(reportRpc("atomic", "retry-device", "closed"), /simulate_failure/));
+      assert.equal((await db.query("select id from public.purchase_feedbacks where store_id='atomic'")).rows.length, 0);
+      await db.exec("alter table public.reports drop constraint simulate_failure");
+      assert.equal((await asRole("service_role", () => reportRpc("atomic", "retry-device", "closed"))).status, "created");
+      assert.equal((await db.query("select id from public.reports where store_id='atomic'")).rows.length, 1);
+    });
+
+    await verify("historical reports preserve each source date and any prior review across migration and queue retries", async () => {
+      assert.equal(await asRole("service_role", () => queueReports("windows")), 3);
+      await db.exec("update public.reports set status='rejected' where store_id='windows'");
+      await db.exec(noticesSql);
+      assert.equal(await asRole("service_role", () => queueReports("windows")), 0);
+      const rows = await db.query(`
+        select r.id from public.reports r join public.purchase_feedbacks f on f.id=r.purchase_feedback_id
+        where r.store_id='windows' and r.status='rejected' and r.created_at=f.created_at
+          and f.failure_reason in ('closed','not_sold') and r.name='기존 매장' and r.road_address='검증로 10'
+      `);
+      assert.equal(rows.rows.length, 3);
+      assert.equal((await db.query("select id from public.purchase_feedbacks where store_id='windows'")).rows.length, 9);
+    });
+
+    await verify("browser roles cannot read reports, forge their feedback link or call new private RPCs", async () => {
+      for (const role of ["anon", "authenticated"] as const) {
+        await asRole(role, async () => {
+          await assert.rejects(db.query("select * from public.reports"), /permission denied/i);
+          await assert.rejects(db.query(`insert into public.reports(report_type, name, road_address, purchase_feedback_id)
+            values ('edit_request','fake','fake',gen_random_uuid())`), /permission denied/i);
+          await assert.rejects(stats("windows"), /permission denied/i);
+          await assert.rejects(queueReports("windows"), /permission denied/i);
+          await assert.rejects(reportRpc("windows", "untrusted-device", "closed"), /permission denied/i);
+        });
+      }
+    });
+
     console.log(`PASS: ${passed} purchase-feedback PostgreSQL contracts (local PGlite)`);
   } finally {
     await db.close();

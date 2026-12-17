@@ -23,12 +23,40 @@ async function main() {
     submittedAt: "2026-12-07T00:00:00Z",
     feedbackType: "failure"
   };
+  const fixed = { reason: "closed", expiresAt: null } as const;
   try {
+    await verify("notices survive empty three-day counts, strip private text and expire inside a cached response", async () => {
+      const clock = Date.now;
+      const now = clock();
+      const recent = { reason: "other", expiresAt: new Date(now + 5000).toISOString() };
+      try {
+        Date.now = () => now;
+        globalThis.fetch = async () => Response.json({
+          successCount: 0, failureCount: 0,
+          failureReasons: [
+            { ...recent, failureReasonDetail: "private feedback" },
+            { reason: "out_of_stock", expiresAt: new Date(now).toISOString() },
+            { reason: "unknown", expiresAt: null },
+            fixed
+          ]
+        });
+        const stats = await getPurchaseFeedbackStats("cached-notices");
+        assert.deepEqual(stats.failureReasons, [fixed, recent]);
+        Date.now = () => now + 5000;
+        assert.deepEqual(getCachedPurchaseFeedbackStats("cached-notices")?.failureReasons, [fixed]);
+        globalThis.fetch = async () => Response.json({ error: "feedback_unavailable" }, { status: 503 });
+        await assert.rejects(getPurchaseFeedbackStats("cached-notices"), /feedback_unavailable/);
+        assert.deepEqual(getCachedPurchaseFeedbackStats("cached-notices")?.failureReasons, [fixed]);
+      } finally {
+        Date.now = clock;
+      }
+    });
     await verify("failure submission sends the reason and optional private detail together", async () => {
       let payload: Record<string, unknown> | null = null;
+      const other = { reason: "other", expiresAt: new Date(Date.now() + 60_000).toISOString() };
       globalThis.fetch = async (_url, init) => {
         payload = JSON.parse(String(init?.body));
-        return Response.json(result);
+        return Response.json({ ...result, failureReasons: [fixed, other] });
       };
       const saved = await submitPurchaseFeedback("store-1", "failure", "test-device", {
         failureReason: "other", failureReasonDetail: "원하는 봉투를 찾지 못했어요"
@@ -39,6 +67,7 @@ async function main() {
       });
       assert.equal(saved.persisted, true);
       assert.equal(saved.failureCount, 1);
+      assert.deepEqual(saved.failureReasons, [fixed, other]);
     });
     await verify("success submission never sends failure metadata", async () => {
       let payload: Record<string, unknown> | null = null;
@@ -51,12 +80,13 @@ async function main() {
     });
     await verify("a database duplicate is represented without pretending it is a new answer", async () => {
       globalThis.fetch = async () => Response.json({
-        ...result, error: "already_submitted", duplicate: true, persisted: false
+        ...result, error: "already_submitted", duplicate: true, persisted: false, failureReasons: [fixed]
       }, { status: 409 });
       const duplicate = await submitPurchaseFeedback("store-1", "failure", "test-device", { failureReason: "not_sold" });
       assert.equal(duplicate.persisted, false);
       assert.equal(duplicate.duplicate, true);
       assert.equal(duplicate.failureCount, 1);
+      assert.deepEqual(duplicate.failureReasons, [fixed]);
     });
     await verify("failed or malformed responses cannot be mistaken for saved feedback", async () => {
       globalThis.fetch = async () => Response.json({ error: "feedback_unavailable" }, { status: 503 });
@@ -82,7 +112,7 @@ async function main() {
       let resolveResponse: ((response: Response) => void) | undefined;
       globalThis.fetch = () => new Promise<Response>((resolve) => { resolveResponse = resolve; });
       const oldRequest = getPurchaseFeedbackStats("client-race-store");
-      const savedCounts = { successCount: 2, failureCount: 3 };
+      const savedCounts = { successCount: 2, failureCount: 3, failureReasons: [fixed] };
       primePurchaseFeedbackStats("client-race-store", savedCounts);
       assert.ok(resolveResponse);
       resolveResponse(Response.json({ successCount: 2, failureCount: 2 }));

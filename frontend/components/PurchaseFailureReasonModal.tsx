@@ -80,7 +80,7 @@ export default function PurchaseFailureReasonModal({
           <div>
             <h2 id={headingId} className="text-[20px] font-bold leading-[1.5]">왜 못 사셨나요?</h2>
             <p id={descriptionId} className="mt-1 text-[14px] leading-[1.5] text-[#666666]">
-              이유를 알려주시면 헛걸음을 줄이는 데 도움이 돼요.
+              선택한 이유는 판매처 상세에 표시돼요.
             </p>
           </div>
           <button
@@ -125,7 +125,7 @@ export default function PurchaseFailureReasonModal({
                 className="block w-full resize-none rounded-[12px] border border-[#dddddd] px-3 py-3 text-[15px] leading-[1.5] outline-none placeholder:text-[#999999] focus:border-[#171717] focus:ring-2 focus:ring-brand-500"
               />
               <div id={`${detailId}-hint`} className="mt-2 flex items-start justify-between gap-3 text-[12px] leading-[1.5] text-[#777777]">
-                <span>이름이나 연락처 등 개인정보는 적지 말아주세요.</span>
+                <span>입력한 내용은 공개되지 않아요. 이름이나 연락처 등 개인정보는 적지 말아주세요.</span>
                 <span className="shrink-0">{detailLength}/{PURCHASE_FAILURE_REASON_DETAIL_MAX_LENGTH}</span>
               </div>
             </div>

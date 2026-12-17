@@ -1,9 +1,14 @@
 import type { PurchaseFeedbackType } from "@/lib/purchaseFeedbackStorage";
-import type { PurchaseFailureReasonInput } from "@/lib/purchaseFeedbackReasons";
+import {
+  parsePurchaseFailureNotices,
+  type PurchaseFailureNotice,
+  type PurchaseFailureReasonInput
+} from "./purchaseFeedbackReasons";
 
 export type PurchaseFeedbackStats = {
   successCount: number;
   failureCount: number;
+  failureReasons?: PurchaseFailureNotice[];
 };
 
 export type PurchaseFeedbackSubmitResult = PurchaseFeedbackStats & {
@@ -30,7 +35,10 @@ export function getCachedPurchaseFeedbackStats(storeId: string): PurchaseFeedbac
   const e = statsCache.get(storeId);
   if (!e) return null;
   if (Date.now() - e.ts > STATS_TTL_MS) return null;
-  return e.data;
+  // A notice can expire during the 30-second cache lifetime.
+  return e.data.failureReasons
+    ? { ...e.data, failureReasons: parsePurchaseFailureNotices(e.data.failureReasons) }
+    : e.data;
 }
 
 export function primePurchaseFeedbackStats(storeId: string, data: PurchaseFeedbackStats): void {
@@ -43,16 +51,17 @@ async function fetchPurchaseFeedbackStatsRaw(storeId: string): Promise<PurchaseF
     method: "GET",
     cache: "no-store"
   });
-  if (!res.ok) {
-    return { successCount: 0, failureCount: 0 };
-  }
+  // A failed refresh must not replace previously loaded notices with empty stats.
+  if (!res.ok) throw new Error("feedback_unavailable");
   const json = (await res.json()) as unknown;
-  if (!json || typeof json !== "object") return { successCount: 0, failureCount: 0 };
-  const successCount = Number((json as { successCount?: unknown }).successCount);
-  const failureCount = Number((json as { failureCount?: unknown }).failureCount);
+  if (!json || typeof json !== "object") throw new Error("invalid response");
+  const row = json as Record<string, unknown>;
+  const successCount = Number(row.successCount);
+  const failureCount = Number(row.failureCount);
   return {
     successCount: Number.isFinite(successCount) ? Math.max(0, Math.floor(successCount)) : 0,
-    failureCount: Number.isFinite(failureCount) ? Math.max(0, Math.floor(failureCount)) : 0
+    failureCount: Number.isFinite(failureCount) ? Math.max(0, Math.floor(failureCount)) : 0,
+    failureReasons: parsePurchaseFailureNotices(row.failureReasons)
   };
 }
 
@@ -114,6 +123,7 @@ export async function submitPurchaseFeedback(
   return {
     successCount,
     failureCount,
+    failureReasons: parsePurchaseFailureNotices(row.failureReasons),
     persisted: !duplicate,
     duplicate,
     submittedAt: new Date(submittedAt).toISOString(),

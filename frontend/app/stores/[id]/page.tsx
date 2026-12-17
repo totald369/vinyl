@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import StoreDetailPageActions from "@/components/StoreDetailPageActions";
+import { StorePageFailureNotices } from "@/components/PurchaseFailureNotices";
 import { StoreProductChips } from "@/components/StoreProductChips";
 import { normalizeProvinceAbbrevForDisplay } from "@/lib/koreaProvinceAliases";
 import { kakaoDestinationOnlyUrl } from "@/lib/kakaoDirectionsUrl";
@@ -93,6 +94,7 @@ export default async function StoreDetailPage({ params }: Props) {
         <div className="mt-3">
           <StoreProductChips store={store} />
         </div>
+        <StorePageFailureNotices key={store.id} storeId={store.id} />
         <StoreDetailPageActions store={store} directionsHref={directionsHref} addressLine={addressLine} />
       </section>
 

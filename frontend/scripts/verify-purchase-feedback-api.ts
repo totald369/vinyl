@@ -33,7 +33,7 @@ function harness(result: unknown = created) {
   };
   const handlers = createPurchaseFeedbackHandlers({
     getBackend: () => backend,
-    storeExists: (id) => id === "valid",
+    getStore: (id) => id === "valid" ? { name: "테스트점", roadAddress: "테스트로 1", address: "테스트동 2" } : undefined,
     getRequestSource: () => "203.0.113.42"
   });
   return { calls, backend, handlers };
@@ -66,7 +66,7 @@ async function main() {
     }
     const handlers = createPurchaseFeedbackHandlers({
       getBackend: () => null,
-      storeExists: () => { throw new Error("must not reach dataset or database"); },
+      getStore: () => { throw new Error("must not reach dataset or database"); },
       getRequestSource: () => "203.0.113.42"
     });
     for (const response of [await handlers.GET(new Request(url), "valid"), await handlers.POST(request(), "valid")]) {
@@ -126,17 +126,46 @@ async function main() {
     assert.equal(calls[0].args.p_device_key, validBody.deviceKey);
   });
 
+  await verify("GET, created and duplicate responses expose only distinct visible categories", async () => {
+    const expiresAt = new Date(Date.now() + 3600000).toISOString();
+    const failureReasons = [
+      { reason: "other", expiresAt, failure_reason_detail: "private" },
+      { reason: "closed", expiresAt: null, store_id: "private" },
+      { reason: "closed", expiresAt: null },
+      { reason: "out_of_stock", expiresAt: new Date(Date.now() - 5000).toISOString() },
+      { reason: "size_or_district_mismatch", expiresAt: null },
+      { reason: "untrusted", expiresAt: null }
+    ];
+    for (const status of ["created", "duplicate"]) {
+      const { handlers } = harness({ ...created, status, failureReasons });
+      for (const res of [await handlers.GET(new Request(url), "valid"), await handlers.POST(request(), "valid")]) {
+        const body = await res.json();
+        assert.deepEqual(body.failureReasons, [{ reason: "closed", expiresAt: null }, { reason: "other", expiresAt }]);
+        assert.ok(!JSON.stringify(body).includes("private"));
+      }
+    }
+  });
+
   await verify("each failure reason reaches the private RPC and detail is trimmed only for other", async () => {
     for (const reason of ["out_of_stock", "not_sold", "closed", "size_or_district_mismatch", "other"]) {
       const { handlers, calls } = harness({ ...created, feedbackType: "failure", failure_reason_detail: "private" });
       const response = await handlers.POST(request({
-        ...validBody, feedbackType: "failure", failureReason: reason,
+        ...validBody, feedbackType: "failure", failureReason: reason, storeName: "spoof", roadAddress: "spoof",
         ...(reason === "other" ? { failureReasonDetail: "  결제가 안 됐어요  " } : {})
       }), "valid");
       assert.equal(response.status, 200);
-      assert.equal(calls[0].name, "submit_purchase_feedback_with_reason");
+      assert.equal(calls.length, 1);
+      const needsReport = reason === "closed" || reason === "not_sold";
+      assert.equal(calls[0].name, needsReport ? "submit_purchase_feedback_report" : "submit_purchase_feedback_with_reason");
       assert.equal(calls[0].args.p_failure_reason, reason);
-      assert.equal(calls[0].args.p_failure_reason_detail, reason === "other" ? "결제가 안 됐어요" : null);
+      if (needsReport) {
+        assert.equal(calls[0].args.p_store_name, "테스트점");
+        assert.equal(calls[0].args.p_store_address, "테스트로 1");
+        assert.ok(!("p_failure_reason_detail" in calls[0].args));
+      } else {
+        assert.equal(calls[0].args.p_failure_reason_detail, reason === "other" ? "결제가 안 됐어요" : null);
+        assert.ok(!("p_store_name" in calls[0].args));
+      }
       assert.deepEqual(await response.json(), {
         successCount: 3, failureCount: 1, persisted: true, duplicate: false, submittedAt, feedbackType: "failure"
       });
@@ -190,7 +219,7 @@ async function main() {
     }
     const { backend } = harness();
     backend.rpc = async () => ({ data: null, error: { code: "private_database_error" } });
-    const handlers = createPurchaseFeedbackHandlers({ getBackend: () => backend, storeExists: () => true, getRequestSource: () => "203.0.113.42" });
+    const handlers = createPurchaseFeedbackHandlers({ getBackend: () => backend, getStore: () => ({ name: "test" }), getRequestSource: () => "203.0.113.42" });
     const response = await handlers.POST(request(), "valid");
     assert.equal(response.status, 503);
     assert.deepEqual(await response.json(), { error: "feedback_unavailable" });

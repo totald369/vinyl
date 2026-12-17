@@ -10,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 const handlers = createPurchaseFeedbackHandlers({
   getBackend: getPurchaseFeedbackBackend,
-  storeExists: (id) => Boolean(getMergedStoreById(id)),
+  getStore: getMergedStoreById,
   getRequestSource: (request) => getPurchaseFeedbackRequestSource(request, process.env),
   logError: (code) => console.error("[purchase-feedback]", code)
 });
