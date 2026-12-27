@@ -129,10 +129,10 @@ async function main() {
   await verify("GET, created and duplicate responses expose only distinct visible categories", async () => {
     const expiresAt = new Date(Date.now() + 3600000).toISOString();
     const failureReasons = [
-      { reason: "other", expiresAt, failure_reason_detail: "private" },
-      { reason: "closed", expiresAt: null, store_id: "private" },
-      { reason: "closed", expiresAt: null },
-      { reason: "out_of_stock", expiresAt: new Date(Date.now() - 5000).toISOString() },
+      { reason: "other", expiresAt, count: 2, failure_reason_detail: "private" },
+      { reason: "closed", expiresAt: null, count: 4, store_id: "private", device_key: "private" },
+      { reason: "closed", expiresAt: null, count: 4 },
+      { reason: "out_of_stock", expiresAt: new Date(Date.now() - 5000).toISOString(), count: 3 },
       { reason: "size_or_district_mismatch", expiresAt: null },
       { reason: "untrusted", expiresAt: null }
     ];
@@ -140,9 +140,25 @@ async function main() {
       const { handlers } = harness({ ...created, status, failureReasons });
       for (const res of [await handlers.GET(new Request(url), "valid"), await handlers.POST(request(), "valid")]) {
         const body = await res.json();
-        assert.deepEqual(body.failureReasons, [{ reason: "closed", expiresAt: null }, { reason: "other", expiresAt }]);
+        assert.deepEqual(body.failureReasons, [
+          { reason: "closed", expiresAt: null, count: 4 },
+          { reason: "other", expiresAt, count: 2 }
+        ]);
         assert.ok(!JSON.stringify(body).includes("private"));
       }
+    }
+  });
+
+  await verify("legacy and invalid reason counts never invent a headcount or hide valid notices", async () => {
+    const expiresAt = new Date(Date.now() + 3600000).toISOString();
+    for (const count of [undefined, null, -1, 0, 1.5, "2", Number.MAX_SAFE_INTEGER + 1, { device_key: "private" }]) {
+      const { handlers } = harness({ ...created, failureReasons: [
+        { reason: "not_sold", expiresAt: null, count }, { reason: "out_of_stock", expiresAt, count }
+      ] });
+      const response = await handlers.GET(new Request(url), "valid");
+      assert.deepEqual((await response.json()).failureReasons, [
+        { reason: "not_sold", expiresAt: null }, { reason: "out_of_stock", expiresAt }
+      ]);
     }
   });
 

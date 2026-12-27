@@ -22,29 +22,31 @@ export function isPurchaseFailureReason(value: unknown): value is PurchaseFailur
 export type PurchaseFailureNotice = {
   reason: PurchaseFailureReason;
   expiresAt: string | null;
+  count?: number;
 };
 
 export function isPinnedFailureReason(reason: unknown): reason is "not_sold" | "closed" {
   return reason === "not_sold" || reason === "closed";
 }
 
-/** Only the predefined category and its visibility deadline may reach the public detail view. */
+/** Never forward private fields from the RPC. Older responses may omit the count. */
 export function parsePurchaseFailureNotices(value: unknown, now = Date.now()): PurchaseFailureNotice[] {
   if (!Array.isArray(value)) return [];
   const byReason = new Map<PurchaseFailureReason, PurchaseFailureNotice>();
   for (const entry of value) {
     if (!entry || typeof entry !== "object") continue;
-    const { reason, expiresAt } = entry;
+    const { reason, expiresAt, count } = entry;
     if (!isPurchaseFailureReason(reason)) continue;
+    const headcount = Number.isSafeInteger(count) && count > 0 ? { count } : {};
     if (isPinnedFailureReason(reason)) {
-      byReason.set(reason, { reason, expiresAt: null });
+      byReason.set(reason, { reason, expiresAt: null, ...headcount });
       continue;
     }
     const deadline = typeof expiresAt === "string" ? Date.parse(expiresAt) : NaN;
     if (!Number.isFinite(deadline) || deadline <= now) continue;
     const prior = byReason.get(reason)?.expiresAt;
     if (!prior || deadline > Date.parse(prior)) {
-      byReason.set(reason, { reason, expiresAt: new Date(deadline).toISOString() });
+      byReason.set(reason, { reason, expiresAt: new Date(deadline).toISOString(), ...headcount });
     }
   }
   return [...byReason.values()].sort((a, b) =>

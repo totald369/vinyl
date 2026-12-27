@@ -279,7 +279,9 @@ async function main() {
     await db.exec(readFileSync(resolve("supabase/reports_schema.sql"), "utf8"));
     await db.exec(readFileSync(resolve("../backend/supabase/migrations/0006_reports_submission_security.sql"), "utf8"));
     const noticesSql = readFileSync(resolve("../backend/supabase/migrations/0008_purchase_failure_notices.sql"), "utf8");
+    const reasonCountsSql = readFileSync(resolve("../backend/supabase/migrations/0009_purchase_failure_reason_counts.sql"), "utf8");
     await db.exec(noticesSql);
+    await db.exec(reasonCountsSql);
     const reportRpc = async (store: string, device: string, reason: string) =>
       (await db.query<{ result: Record<string, unknown> }>(
         "select public.submit_purchase_feedback_report($1,$2,$3,$4,$5,$6) as result",
@@ -291,7 +293,7 @@ async function main() {
       )).rows[0].added;
     const stats = async (store: string) =>
       (await db.query<{ result: {
-        successCount: number; failureCount: number; failureReasons: { reason: string; expiresAt: string | null }[]
+        successCount: number; failureCount: number; failureReasons: { reason: string; expiresAt: string | null; count: number }[]
       } }>("select public.purchase_feedback_stats($1) as result", [store])).rows[0].result;
 
     await verify("pinned reasons survive the count window, temporary reasons expire 168h after the latest matching report", async () => {
@@ -317,13 +319,43 @@ async function main() {
         group by failure_reason
       `);
       assert.deepEqual(result.failureReasons.map((r) => r.reason).sort(), ["closed", "not_sold", "other", "size_or_district_mismatch"]);
+      // Legacy rows without a device key are individually counted. The expired mismatch no longer contributes.
+      assert.deepEqual(Object.fromEntries(result.failureReasons.map((r) => [r.reason, r.count])), {
+        closed: 2, not_sold: 1, other: 2, size_or_district_mismatch: 1
+      });
       for (const notice of result.failureReasons) {
         const expiry = expected.rows.find((row) => row.reason === notice.reason)?.expiry;
-        assert.deepEqual(Object.keys(notice).sort(), ["expiresAt", "reason"]);
+        assert.deepEqual(Object.keys(notice).sort(), ["count", "expiresAt", "reason"]);
         if (expiry) assert.equal(Date.parse(String(notice.expiresAt)), expiry.getTime());
         else assert.equal(notice.expiresAt, null);
       }
       assert.deepEqual(await asRole("service_role", () => stats("legacy")), { successCount: 1, failureCount: 0, failureReasons: [] });
+    });
+
+    await verify("one store shows all five reasons with distinct devices per reason and independent three-day totals", async () => {
+      await db.exec(`
+        insert into public.purchase_feedbacks(store_id,feedback_type,device_key,failure_reason,failure_reason_detail,created_at) values
+          ('all-reasons','failure','device-aa','not_sold',null,now()-interval '1 year'),
+          ('all-reasons','failure','device-aa','not_sold',null,now()-interval '40 days'),
+          ('all-reasons','failure','device-bb','not_sold',null,now()-interval '8 days'),
+          ('all-reasons','failure','device-aa','closed',null,now()-interval '12 days'),
+          ('all-reasons','failure','device-cc','out_of_stock',null,now()-interval '168 hours'),
+          ('all-reasons','failure','device-dd','out_of_stock',null,now()-interval '6 days'),
+          ('all-reasons','failure','device-dd','out_of_stock',null,now()-interval '4 days'),
+          ('all-reasons','failure','device-ee','size_or_district_mismatch',null,now()-interval '4 days'),
+          ('all-reasons','failure','device-ff','other','비공개 사유',now()-interval '2 days'),
+          ('all-reasons','failure','device-gg','other','비공개 사유',now()-interval '1 hour'),
+          ('all-reasons','success','device-hh',null,null,now()-interval '1 hour'),
+          ('another-store','failure','device-ii','closed',null,now());
+      `);
+      const result = await asRole("service_role", () => stats("all-reasons"));
+      assert.equal(result.successCount, 1);
+      assert.equal(result.failureCount, 2);
+      assert.equal(result.failureReasons.length, 5);
+      assert.deepEqual(Object.fromEntries(result.failureReasons.map((r) => [r.reason, r.count])), {
+        not_sold: 2, closed: 1, out_of_stock: 1, size_or_district_mismatch: 1, other: 2
+      });
+      assert.doesNotMatch(JSON.stringify(result), /비공개|device-|device_key|failure_reason_detail/);
     });
 
     await verify("only new fixed-reason feedback creates a matching private pending edit request", async () => {
@@ -333,7 +365,7 @@ async function main() {
         const result = await asRole("service_role", () => reportRpc(store, device, reason));
         assert.equal(result.status, "created");
         assert.equal(result.failureCount, 1);
-        assert.deepEqual(result.failureReasons, [{ reason, expiresAt: null }]);
+        assert.deepEqual(result.failureReasons, [{ reason, expiresAt: null, count: 1 }]);
         const duplicate = await asRole("service_role", () => reportRpc(store, device, reason === "closed" ? "not_sold" : "closed"));
         assert.equal(duplicate.status, "duplicate");
         assert.deepEqual(duplicate.failureReasons, result.failureReasons);
@@ -377,6 +409,7 @@ async function main() {
       assert.equal(await asRole("service_role", () => queueReports("windows")), 3);
       await db.exec("update public.reports set status='rejected' where store_id='windows'");
       await db.exec(noticesSql);
+      await db.exec(reasonCountsSql);
       assert.equal(await asRole("service_role", () => queueReports("windows")), 0);
       const rows = await db.query(`
         select r.id from public.reports r join public.purchase_feedbacks f on f.id=r.purchase_feedback_id

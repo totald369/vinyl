@@ -23,12 +23,12 @@ async function main() {
     submittedAt: "2026-12-07T00:00:00Z",
     feedbackType: "failure"
   };
-  const fixed = { reason: "closed", expiresAt: null } as const;
+  const fixed = { reason: "closed", expiresAt: null, count: 5 } as const;
   try {
     await verify("notices survive empty three-day counts, strip private text and expire inside a cached response", async () => {
       const clock = Date.now;
       const now = clock();
-      const recent = { reason: "other", expiresAt: new Date(now + 5000).toISOString() };
+      const recent = { reason: "other", expiresAt: new Date(now + 5000).toISOString(), count: 3 };
       try {
         Date.now = () => now;
         globalThis.fetch = async () => Response.json({
@@ -53,7 +53,7 @@ async function main() {
     });
     await verify("failure submission sends the reason and optional private detail together", async () => {
       let payload: Record<string, unknown> | null = null;
-      const other = { reason: "other", expiresAt: new Date(Date.now() + 60_000).toISOString() };
+      const other = { reason: "other", expiresAt: new Date(Date.now() + 60_000).toISOString(), count: 1 };
       globalThis.fetch = async (_url, init) => {
         payload = JSON.parse(String(init?.body));
         return Response.json({ ...result, failureReasons: [fixed, other] });

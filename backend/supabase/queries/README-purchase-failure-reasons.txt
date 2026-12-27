@@ -36,8 +36,11 @@
 상세 화면은 ‘원래 안 판대요’와 ‘가게가 없어졌거나 문을 닫았어요’를 기한 없이 표시합니다.
 그 외에는 매장별로 같은 사유의 마지막 응답부터 168시간 동안 표시합니다.
 ‘기타’는 사유명만 공개합니다. 3일 집계와 제보 표시 기간은 별개입니다.
+0009부터 각 사유 옆의 인원은 표시 기간 안에 같은 매장과 같은 사유로 응답한 기기를
+한 번씩 셉니다. 고정 사유는 전체 기간, 임시 사유는 최근 168시간이 기준입니다.
+기기 정보가 없는 이전 응답은 한 건씩 셉니다. 기존 3일 합계는 응답 건수 기준입니다.
 
-배포 순서: 0008_purchase_failure_notices.sql 적용 → 새 API 배포 → 기존 제보 연결.
+배포할 때는 0008_purchase_failure_notices.sql과 0009_purchase_failure_reason_counts.sql을 순서대로 적용한 뒤 새 API를 배포하고 기존 제보를 연결합니다.
 frontend에서 다음 명령으로 기존 대상의 매장 정보가 모두 있는지 확인한 다음
 같은 명령에 --apply를 붙이면 아직 연결되지 않은 제보만 등록됩니다.
 node --conditions=react-server --env-file=.env.local --import tsx scripts/backfill-purchase-failure-reports.ts

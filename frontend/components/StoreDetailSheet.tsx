@@ -4,7 +4,6 @@ import Image from "next/image";
 import Link from "next/link";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PurchaseFeedbackCard } from "@/components/PurchaseFeedbackCard";
-import { PurchaseFailureNotices } from "@/components/PurchaseFailureNotices";
 import PurchaseFailureReasonModal from "@/components/PurchaseFailureReasonModal";
 import type { PurchaseFailureReasonInput } from "@/lib/purchaseFeedbackReasons";
 import StoreShareFallback from "@/components/StoreShareFallback";
@@ -274,32 +273,32 @@ function StoreDetailSheetInner({
     SHOW_STORE_EDIT_REQUEST_BUTTON && (typeof store.distance === "number" || Boolean(updateLabel));
 
   return (
-    <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-[25] flex flex-col gap-3">
+    <div className="pointer-events-none absolute inset-0 z-[25] flex flex-col justify-between gap-3 pt-[calc(80px+env(safe-area-inset-top,0px))]">
       <button
         type="button"
         onClick={onClose}
-        className="pointer-events-auto mx-auto shrink-0 whitespace-nowrap rounded-full bg-white px-4 py-3 text-[16px] font-bold leading-normal tracking-[0.1px] text-[#171717] shadow-[0px_0px_2px_0px_rgba(0,0,0,0.08),0px_4px_12px_0px_rgba(0,0,0,0.16)] outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+        className="pointer-events-auto mx-auto shrink-0 whitespace-nowrap rounded-full bg-white px-4 py-3 text-[16px] font-bold leading-[19px] tracking-[0.1px] text-[#171717] shadow-[0px_0px_2px_0px_rgba(0,0,0,0.08),0px_4px_12px_0px_rgba(0,0,0,0.16)] outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
       >
         목록으로 가기
       </button>
 
-      <section className="pointer-events-auto flex max-h-[min(85dvh,calc(100dvh-56px))] min-h-0 w-full flex-col overflow-hidden rounded-t-[16px] bg-white shadow-[0px_2px_8px_0px_rgba(0,0,0,0.04),0px_-8px_24px_0px_rgba(23,23,23,0.12)]">
+      <section className="pointer-events-auto flex min-h-0 w-full flex-col overflow-hidden rounded-t-[16px] bg-white shadow-[0px_2px_8px_0px_rgba(0,0,0,0.04),0px_-8px_24px_0px_rgba(23,23,23,0.12)]">
         <button
           type="button"
           onClick={onClose}
-          className="flex w-full shrink-0 flex-col items-center pt-3 pb-4"
-          aria-label="Close and return to list"
+          className="flex w-full shrink-0 flex-col items-center py-5"
+          aria-label="목록으로 돌아가기"
         >
           <span className="h-1 w-11 rounded-full bg-[rgba(17,17,17,0.15)]" />
         </button>
 
         <div
           onScroll={handleScroll}
-          className={`scrollbar-map-list flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overflow-x-hidden px-4 pb-2 ${
+          className={`scrollbar-map-list flex min-h-0 flex-col gap-3 overflow-y-auto overflow-x-hidden px-4 pb-2 ${
             scrolling ? "is-scrolling" : ""
           }`}
         >
-          <div className="flex flex-col gap-3">
+          <div className="flex shrink-0 flex-col gap-3">
             <div className="flex flex-col gap-2">
               {store.adminVerified ? (
                 <div className="flex flex-col gap-2">
@@ -315,12 +314,12 @@ function StoreDetailSheetInner({
                       {"\uD310\uB9E4\uC5EC\uBD80 \uD655\uC778\uC644\uB8CC"}
                     </p>
                   </div>
-                  <h2 className="text-[20px] font-bold leading-normal tracking-[0.1px] text-[#171717]">
+                  <h2 className="text-[20px] font-bold leading-[24px] tracking-[0.1px] text-[#171717]">
                     {store.name}
                   </h2>
                 </div>
               ) : (
-                <h2 className="text-[20px] font-bold leading-normal tracking-[0.1px] text-[#171717]">
+                <h2 className="text-[20px] font-bold leading-[24px] tracking-[0.1px] text-[#171717]">
                   {store.name}
                 </h2>
               )}
@@ -341,24 +340,24 @@ function StoreDetailSheetInner({
             ) : (
               <>
                 {addressLine || phoneLine ? (
-                  <div className="flex flex-col gap-[2px]">
+                  <div className="-mt-1 flex flex-col gap-2">
                     {addressLine ? (
                       <button
                         type="button"
                         onClick={() => void copyAddress()}
                         className="flex w-full items-start gap-1 rounded-lg py-0 text-left outline-none transition-colors active:bg-[rgba(23,23,23,0.06)] focus-visible:ring-2 focus-visible:ring-brand-500"
-                        aria-label="Copy address"
+                        aria-label="주소 복사"
                       >
                         <span className="flex shrink-0 items-start" aria-hidden>
                           <img
-                            src="/Img/Icon/address_16.svg"
+                            src="/Img/Icon/detail/address.svg"
                             alt=""
                             width={16}
-                            height={19}
-                            className="h-[19px] w-4 shrink-0"
+                            height={16}
+                            className="mt-[3px] size-4 shrink-0"
                           />
                         </span>
-                        <span className="min-w-0 flex-1 text-[16px] font-normal leading-[1.4] tracking-[0.1px] text-[#555555]">
+                        <span className="min-w-0 flex-1 text-[16px] font-normal leading-[1.4] text-[#555555]">
                           {addressLine}
                         </span>
                       </button>
@@ -370,24 +369,24 @@ function StoreDetailSheetInner({
                         className="flex w-full items-center gap-1 rounded-lg py-0 outline-none transition-colors active:bg-[rgba(23,23,23,0.06)] focus-visible:ring-2 focus-visible:ring-brand-500"
                       >
                         <Image
-                          src="/Img/Icon/phone_16.png"
+                          src="/Img/Icon/detail/phone.svg"
                           alt=""
                           width={16}
                           height={16}
                           className="size-4 shrink-0"
                           sizes="16px"
                         />
-                        <span className="text-[16px] font-normal leading-[1.4] tracking-[0.1px] text-[#555555]">
+                        <span className="text-[16px] font-normal leading-[1.4] text-[#555555]">
                           {phoneLine}
                         </span>
                       </a>
                     ) : null}
                   </div>
                 ) : null}
-                <StoreProductChips store={store} />
+                <StoreProductChips store={store} detail />
                 <div className="flex flex-wrap items-center gap-2">
                   {typeof store.distance === "number" ? (
-                    <p className="text-[14px] font-normal leading-normal tracking-[0.1px] text-[#999999]">
+                    <p className="text-[14px] font-normal leading-[17px] tracking-[0.1px] text-[#999999]">
                       {store.distance.toFixed(1)}km
                     </p>
                   ) : null}
@@ -395,7 +394,7 @@ function StoreDetailSheetInner({
                     <span className="h-3 w-px shrink-0 bg-[rgba(23,23,23,0.1)]" aria-hidden />
                   ) : null}
                   {updateLabel ? (
-                    <p className="text-[14px] font-normal leading-normal tracking-[0.1px] text-[#999999]">
+                    <p className="text-[14px] font-normal leading-[17px] tracking-[0.1px] text-[#999999]">
                       {updateLabel}
                     </p>
                   ) : null}
@@ -406,7 +405,7 @@ function StoreDetailSheetInner({
                     <Link
                       href={`/edit-request?storeId=${encodeURIComponent(store.id)}&storeName=${encodeURIComponent(store.name)}&storeAddress=${encodeURIComponent(addressLine)}`}
                       onClick={() => trackEvent("report_store_click", { store_id: store.id, surface: "store_detail" })}
-                      className="text-[14px] font-semibold leading-normal tracking-[0.1px] text-[#111111] outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
+                      className="text-[14px] font-semibold leading-[17px] tracking-[0.1px] text-[#111111] outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
                     >
                       정보 수정요청
                     </Link>
@@ -416,16 +415,11 @@ function StoreDetailSheetInner({
             )}
           </div>
 
-          {isActive && !isAugmentingDetail && purchaseFb.storeId === store.id && purchaseFb.failureReasons?.length ? (
-            <PurchaseFailureNotices notices={purchaseFb.failureReasons} />
-          ) : null}
-
-          {!isAugmentingDetail && purchaseFb.storeId === store.id ? (
+          {isActive && !isAugmentingDetail && purchaseFb.storeId === store.id ? (
             <PurchaseFeedbackCard
-              storeId={store.id}
+              failureReasons={purchaseFb.failureReasons}
               successCount={purchaseFb.successCount}
               failureCount={purchaseFb.failureCount}
-              showCountRows={purchaseFb.successCount + purchaseFb.failureCount > 0}
               isLoading={purchaseFb.loading}
               isSubmitting={purchaseFeedbackSubmitting}
               hasSubmitted={purchaseFb.submitted}
@@ -433,7 +427,7 @@ function StoreDetailSheetInner({
             />
           ) : null}
 
-          <div className="flex w-full gap-1 pb-2">
+          <div className="mt-5 flex w-full shrink-0 gap-1">
             {canShare ? (
               <button
                 type="button"
@@ -443,7 +437,7 @@ function StoreDetailSheetInner({
                 title={shareButtonHint}
               >
                 공유하기
-                <img src="/Img/Icon/share_24.svg" alt="" width={24} height={24} className="size-6 shrink-0" />
+                <img src="/Img/Icon/detail/share.svg" alt="" width={24} height={24} className="size-6 shrink-0" />
               </button>
             ) : null}
             <a
@@ -490,7 +484,7 @@ function StoreDetailSheetInner({
             className={
               toast.variant === "purchase"
                 ? "rounded-[999px] bg-[rgba(17,17,17,0.9)] px-6 py-3 text-center text-[14px] font-medium leading-[1.5] text-white shadow-[0px_12px_24px_0px_rgba(0,0,0,0.07)]"
-                : "rounded-full bg-[#171717] px-4 py-3 text-center text-[14px] font-semibold leading-normal text-white shadow-elevation-3"
+                : "rounded-full bg-[#171717] px-4 py-3 text-center text-[14px] font-semibold leading-[17px] text-white shadow-elevation-3"
             }
           >
             {toast.message}

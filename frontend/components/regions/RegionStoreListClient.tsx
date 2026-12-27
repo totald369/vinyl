@@ -4,6 +4,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { Route } from "next";
 import dynamic from "next/dynamic";
 import Link from "next/link";
+import StoreDetailMapControls from "@/components/StoreDetailMapControls";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import HomeMapStage from "@/components/home/HomeMapStage";
@@ -768,52 +769,20 @@ export default function RegionStoreListClient({ leaf, slugSegments }: Props) {
           </div>
 
           {sheetView === "detail" ? (
-            <section className="pointer-events-none absolute left-[15px] right-[15px] top-[calc(16px+env(safe-area-inset-top,0px))] z-sheet flex flex-col gap-2">
-              <div className="pointer-events-auto flex w-full gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSearchOpen(true)}
-                  className="flex h-12 min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[8px] border-0 bg-white px-4 py-2 text-left shadow-[0px_0px_1px_rgba(0,0,0,0.08),0px_4px_6px_rgba(0,0,0,0.16)] outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-                >
-                  <img src="/Img/Icon/search_24.svg" alt="" width={24} height={24} className="shrink-0" />
-                  <span className="flex h-full min-w-0 flex-1 items-center text-[16px] font-normal leading-normal tracking-[-0.3px] text-[#999999]">
-                    주소나 업체명을 검색해주세요
-                  </span>
-                </button>
-                <Link
-                  href={pickerHref}
-                  prefetch={false}
-                  className="flex h-12 shrink-0 items-center justify-center whitespace-nowrap rounded-[8px] bg-[#171717] px-4 py-2 text-[16px] font-semibold leading-normal tracking-[-0.3px] text-[#d4fe1c] shadow-[0px_0px_1px_rgba(0,0,0,0.08),0px_4px_6px_rgba(0,0,0,0.16)] outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-                  onClick={() =>
-                    trackRegionEvent("select_region", {
-                      province: leaf.shortNameKo,
-                      city: leaf.cityNameKo ?? "",
-                      district: leaf.districtNameKo ?? "",
-                      category: regionCategoryKo(category),
-                      region_path: regionPath
-                    })
-                  }
-                >
-                  지역으로 보기
-                </Link>
-              </div>
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={handleMoveToLocation}
-                  className="pointer-events-auto flex shrink-0 items-center justify-center border-0 bg-transparent p-0 shadow-none outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-                  aria-label="내 위치"
-                >
-                  <img
-                    src="/Img/Icon/my_location_88.svg"
-                    alt=""
-                    width={88}
-                    height={88}
-                    className="h-[88px] w-[88px]"
-                  />
-                </button>
-              </div>
-            </section>
+            <StoreDetailMapControls
+              onSearch={() => setSearchOpen(true)}
+              onLocate={handleMoveToLocation}
+              regionHref={pickerHref}
+              onRegionClick={() =>
+                trackRegionEvent("select_region", {
+                  province: leaf.shortNameKo,
+                  city: leaf.cityNameKo ?? "",
+                  district: leaf.districtNameKo ?? "",
+                  category: regionCategoryKo(category),
+                  region_path: regionPath
+                })
+              }
+            />
           ) : null}
 
           {/**
