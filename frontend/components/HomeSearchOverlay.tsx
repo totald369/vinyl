@@ -116,7 +116,7 @@ export default function HomeSearchOverlay({
       {/* 본문 — 검색바 아래 16px, 필터·리스트 사이 gap 16px */}
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden pt-4">
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden">
-          <div className="flex shrink-0 items-center gap-1 overflow-x-auto px-4">
+          <div className="flex shrink-0 items-center gap-1 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <button
               type="button"
               onClick={() => onActiveFilterChange("payBag")}

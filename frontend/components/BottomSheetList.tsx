@@ -694,7 +694,7 @@ function BottomSheetListInner({
             {filterRowReplacement}
           </div>
         ) : (
-          <div className="flex shrink-0 items-center gap-1 overflow-x-auto px-4 pb-4">
+          <div className="flex shrink-0 items-center gap-1 overflow-x-auto px-4 pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <button
               type="button"
               onClick={() => onChangeFilter("payBag")}

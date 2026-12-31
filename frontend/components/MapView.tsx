@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { StoreData, StoreListFilter } from "@/hooks/useStores";
 import type { KakaoMap, KakaoMarker } from "@/lib/kakao";
 import {
@@ -12,6 +12,7 @@ import {
   runKakaoMapsLoad
 } from "@/lib/kakao/createKakaoMap";
 import { pickStoreAtMapClick } from "@/lib/kakao/pickStoreAtMapClick";
+import { getHomeFocusCenter } from "@/lib/kakao/homeMapFocus";
 import {
   MAP_CLUSTER_MIN_LEVEL,
   syncMarkersWithClusterer,
@@ -34,6 +35,7 @@ type Props = {
   center: LatLng;
   centerVersion?: number;
   preferredMapLevel?: number | null;
+  nearbyFocus?: StoreData;
   stores: StoreData[];
   activeFilter: StoreListFilter;
   selectedStoreId?: string | null;
@@ -104,9 +106,10 @@ function MapViewInner({
   center,
   centerVersion = 0,
   preferredMapLevel = null,
+  nearbyFocus,
   stores,
   activeFilter,
-  selectedStoreId,
+  selectedStoreId: explicitStoreId,
   onSelectStore,
   userMarkerPosition = null
 }: Props) {
@@ -131,6 +134,8 @@ function MapViewInner({
 
   const [mapBounds, setMapBounds] = useState<MapBoundsBox | null>(null);
   const [clusterMode, setClusterMode] = useState(false);
+  // Highlight only. Do not open the detail sheet or remove the store from a cluster.
+  const selectedStoreId = explicitStoreId ?? (clusterMode ? undefined : nearbyFocus?.id);
   const [mapInstanceReady, setMapInstanceReady] = useState(false);
   const [markerSdkReady, setMarkerSdkReady] = useState(false);
   const idleBoundTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -141,6 +146,19 @@ function MapViewInner({
 
   const centerLat = Number(center.lat);
   const centerLng = Number(center.lng);
+  const focusLat = nearbyFocus?.lat;
+  const focusLng = nearbyFocus?.lng;
+  const focusUserLat = nearbyFocus ? userMarkerPosition?.lat : undefined;
+  const focusUserLng = nearbyFocus ? userMarkerPosition?.lng : undefined;
+  const level = preferredMapLevel != null && Number.isFinite(preferredMapLevel)
+    ? Math.max(1, Math.min(14, Math.round(preferredMapLevel)))
+    : null;
+  // A GPS fix or the full store list can arrive while the Kakao SDK is loading.
+  const readInitialView = useEffectEvent(() => ({
+    lat: focusLat ?? centerLat,
+    lng: focusLng ?? centerLng,
+    level: level ?? 5
+  }));
   const mbSwLat = mapBounds?.swLat;
   const mbSwLng = mapBounds?.swLng;
   const mbNeLat = mapBounds?.neLat;
@@ -294,18 +312,22 @@ function MapViewInner({
     };
 
     const createMap = () => {
-      if (cancelled || mapRef.current || !containerRef.current || !window.kakao?.maps) {
+      if (cancelled || !containerRef.current || !window.kakao?.maps) return;
+      if (mapRef.current) {
+        // When React replays effects, the map survives but the idle/zoom listeners were detached.
+        attachMapListeners(mapRef.current);
         return;
       }
       const kakao = window.kakao.maps;
       perfTimeStart("[perf] map-init");
       perfTimeStart("[perf] map-first-idle");
+      const initial = readInitialView();
       mapRef.current = createKakaoMap(containerRef.current, {
-        center: new kakao.LatLng(Number(center.lat), Number(center.lng)),
-        level: 5
+        center: new kakao.LatLng(initial.lat, initial.lng),
+        level: initial.level
       });
       perfTimeEnd("[perf] map-init");
-      prevCenterRef.current = { lat: Number(center.lat), lng: Number(center.lng) };
+      prevCenterRef.current = { lat: initial.lat, lng: initial.lng };
       setMapInstanceReady(true);
       if (isKakaoMapsConstructorsReady()) setMarkerSdkReady(true);
       notifyKakaoMapReady();
@@ -340,7 +362,6 @@ function MapViewInner({
       window.removeEventListener(KAKAO_MAPS_READY_EVENT, onSdkReady);
       window.clearInterval(pollId);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 1회 지도·리스너 생성(초기 center만)
   }, []);
 
   useEffect(() => {
@@ -369,25 +390,33 @@ function MapViewInner({
     };
   }, []);
 
-  useEffect(() => {
-    if (!mapRef.current || !window.kakao?.maps) return;
-    const lat = Number(center.lat);
-    const lng = Number(center.lng);
+  useLayoutEffect(() => {
+    const map = mapRef.current;
+    if (!mapInstanceReady || !map || !window.kakao?.maps) return;
+    const focusing = focusLat != null && focusLng != null;
+    // Clearing the initial highlight on a gesture must not undo the user's pan or zoom.
     if (
+      !focusing &&
       centerVersion === prevCenterVersionRef.current &&
-      prevCenterRef.current &&
-      prevCenterRef.current.lat === lat &&
-      prevCenterRef.current.lng === lng
-    ) {
-      return;
-    }
-    prevCenterRef.current = { lat, lng };
+      prevCenterRef.current?.lat === centerLat &&
+      prevCenterRef.current.lng === centerLng
+    ) return;
+    prevCenterRef.current = { lat: centerLat, lng: centerLng };
     prevCenterVersionRef.current = centerVersion;
-    mapRef.current.setCenter(new window.kakao.maps.LatLng(lat, lng));
-    if (preferredMapLevel != null && Number.isFinite(preferredMapLevel)) {
-      mapRef.current.setLevel(Math.max(1, Math.min(14, Math.round(preferredMapLevel))));
+    if (level != null && map.getLevel() !== level) map.setLevel(level);
+    let target = { lat: centerLat, lng: centerLng };
+    if (focusing) {
+      const bounds = map.getBounds();
+      const ne = bounds.getNorthEast();
+      const sw = bounds.getSouthWest();
+      target = getHomeFocusCenter(
+        { lat: focusLat, lng: focusLng },
+        focusUserLat != null && focusUserLng != null ? { lat: focusUserLat, lng: focusUserLng } : null,
+        { lat: ne.getLat() - sw.getLat(), lng: ne.getLng() - sw.getLng() }
+      );
     }
-  }, [center.lat, center.lng, centerVersion, preferredMapLevel]);
+    map.setCenter(new window.kakao.maps.LatLng(target.lat, target.lng));
+  }, [mapInstanceReady, centerLat, centerLng, centerVersion, level, focusLat, focusLng, focusUserLat, focusUserLng]);
 
   useEffect(() => {
     const map = mapRef.current;

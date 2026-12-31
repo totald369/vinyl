@@ -87,6 +87,8 @@ export function useStores(
     [initialStoresProp]
   );
   const [stores, setStores] = useState<StoreData[]>(initialFromServer);
+  // SSR can use rounded coordinates. Only trust API distances for their actual request center.
+  const [distanceOrigin, setDistanceOrigin] = useState<LatLng | null>(null);
   /** 백그라운드 refetch 시 loading=true 로 마커·리스트를 비우지 않기 위함 */
   const storesCountRef = useRef(initialFromServer.length);
   storesCountRef.current = stores.length;
@@ -196,6 +198,7 @@ export function useStores(
     const applyPayload = (payload: StoresPayload) => {
       if (!active || gen !== searchFetchGen.current) return;
       storesCountRef.current = payload.stores.length;
+      setDistanceOrigin({ lat: centerForFetch.lat, lng: centerForFetch.lng });
       setStores(payload.stores);
       if (debouncedSearch) {
         setSearchTotal(typeof payload.total === "number" ? payload.total : payload.stores.length);
@@ -235,7 +238,7 @@ export function useStores(
       if (moreRequestRef.current?.generation === gen) moreRequestRef.current = null;
       finishTiming();
     };
-  }, [fetchDepsKey, listUrl, debouncedSearch]);
+  }, [fetchDepsKey, listUrl, debouncedSearch, centerForFetch.lat, centerForFetch.lng]);
 
   const loadMoreSearchStores = useCallback(async () => {
     if (districtSlug || !debouncedSearch.trim() || !searchHasMore) return;
@@ -302,10 +305,9 @@ export function useStores(
     const referencePoint =
       options?.listReference ??
       userLocation ??
-      options?.districtScope?.sortFrom ?? {
-        lat: DEFAULT_REGION.lat,
-        lng: DEFAULT_REGION.lng
-      };
+      options?.districtScope?.sortFrom ??
+      initialListCenter ??
+      DEFAULT_REGION;
 
     const filter = options?.activeFilter ?? "payBag";
     const ds = options?.districtScope;
@@ -323,8 +325,9 @@ export function useStores(
      * 클라이언트 haversine 재계산 생략 — 메인 스레드 CPU·배터리 절감.
      */
     const canReuseApiDistance =
-      stores.every((s) => typeof s.distance === "number") &&
-      coordsMatch(referencePoint, fetchCenter);
+      distanceOrigin !== null &&
+      coordsMatch(referencePoint, distanceOrigin) &&
+      stores.every((s) => typeof s.distance === "number");
 
     return [...stores]
       .map((store) => ({
@@ -353,8 +356,8 @@ export function useStores(
     options?.listReference,
     stores,
     userLocation,
-    fetchCenter.lat,
-    fetchCenter.lng
+    initialListCenter,
+    distanceOrigin
   ]);
 
   const defaultCenter = useMemo(

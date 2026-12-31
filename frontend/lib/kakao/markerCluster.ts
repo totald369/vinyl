@@ -8,7 +8,7 @@ export type MarkerClustererLike = {
 };
 
 export const CLUSTER_MIN_MARKERS = 2;
-/** Kakao levels increase when zooming out; initial level 5 remains individual. */
+/** Kakao levels increase when zooming out. */
 export const MAP_CLUSTER_MIN_LEVEL = 7;
 
 type ClustererCtor = new (opts: Record<string, unknown>) => MarkerClustererLike;

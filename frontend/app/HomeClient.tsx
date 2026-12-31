@@ -21,7 +21,7 @@ import { StoreData, useStores } from "@/hooks/useStores";
 import { useDeferMapMarkersAfterList } from "@/hooks/useDeferMapMarkersAfterList";
 import { useUserLocation } from "@/hooks/useUserLocation";
 import { prefetchStoreDetail } from "@/lib/storeDetailClient";
-import { KAKAO_MAP_FIRST_IDLE_EVENT } from "@/lib/kakao/createKakaoMap";
+import { getHomeMapLevel } from "@/lib/kakao/homeMapFocus";
 import { perfTimeEnd, perfTimeStart } from "@/lib/perfMarks";
 import { DEFAULT_REGION, type LatLng } from "@/lib/types";
 import { selectVisibleActivities, type ActivityItem } from "@/lib/activityFeed";
@@ -125,9 +125,6 @@ export default function HomeClient({
 
   const storesById = useMemo(() => new Map(stores.map((s) => [s.id, s])), [stores]);
 
-  const [manualCenter, setManualCenter] = useState<LatLng>(
-    () => initialListCenter ?? DEFAULT_REGION
-  );
   const [centerVersion, setCenterVersion] = useState(0);
   const sortedStoreIdSet = useMemo(() => new Set(sortedStores.map((s) => s.id)), [sortedStores]);
   const mapStores = useMemo(() => {
@@ -137,13 +134,19 @@ export default function HomeClient({
     return [selectedStore, ...sortedStores];
   }, [selectedStore, sortedStores, sortedStoreIdSet]);
 
-  /** LCP: SSR/defaultCenter 로 먼저 타일 → 캐시된 GPS 는 첫 idle 이후 pan */
-  const centerLat = mapCenterOverride?.lat ?? manualCenter.lat ?? userLocation?.lat;
-  const centerLng = mapCenterOverride?.lng ?? manualCenter.lng ?? userLocation?.lng;
-  const center = useMemo(
-    () => ({ lat: centerLat, lng: centerLng }),
-    [centerLat, centerLng]
-  );
+  // Keep the search radius and distances anchored to the user, even when framing a store.
+  const center = mapCenterOverride ?? userLocation ?? initialListCenter ?? DEFAULT_REGION;
+  const { lat: centerLat, lng: centerLng } = center;
+  const isShortLink = Boolean(initialShortCode) || isValidShortCode(searchParams.get("s")?.trim() ?? "");
+  const nearest = !mapCenterOverride && !exploreAnchor && !selectedStore && !isShortLink && centerVersion === 0
+    ? sortedStores[0]
+    : undefined;
+  const homeLevel = getHomeMapLevel(permission === "granted" ? nearest?.distance : undefined);
+
+  // Freeze the last requested center. Kakao now owns the camera until an explicit navigation.
+  const stopFollowingLocation = useCallback(() => {
+    setMapCenterOverride(center);
+  }, [center, setMapCenterOverride]);
 
   /** 데이터가 있으면 백그라운드 refetch(loading) 중에도 마커·리스트 유지 */
   const listReady = sortedStores.length > 0;
@@ -195,7 +198,6 @@ export default function HomeClient({
       const resolved = storesById.get(store.id) ?? store;
       const pos = { lat: Number(resolved.lat), lng: Number(resolved.lng) };
       setSelectedStore(resolved);
-      setManualCenter(pos);
       setMapCenterOverride(pos);
       setCenterVersion((v) => v + 1);
       setSheetView("detail");
@@ -211,7 +213,6 @@ export default function HomeClient({
       storesById,
       setSelectedStore,
       setSheetView,
-      setManualCenter,
       setMapCenterOverride,
       setCenterVersion,
       setExploreAnchor
@@ -239,7 +240,6 @@ export default function HomeClient({
     const resolved = storesById.get(store.id) ?? store;
     const pos = { lat: Number(resolved.lat), lng: Number(resolved.lng) };
     setSelectedStore(resolved);
-    setManualCenter(pos);
     setMapCenterOverride(pos);
     setExploreAnchor(pos);
     setCenterVersion((v) => v + 1);
@@ -250,7 +250,6 @@ export default function HomeClient({
     setSelectedStore,
     setSearchOpen,
     setSheetView,
-    setManualCenter,
     setMapCenterOverride,
     setExploreAnchor,
     setCenterVersion
@@ -291,12 +290,8 @@ export default function HomeClient({
     setSheetView("list");
     setExploreAnchor(null);
     setMapCenterOverride(null);
-    if (userLocation) {
-      setManualCenter(userLocation);
-    }
     setCenterVersion((v) => v + 1);
   }, [
-    userLocation,
     setSelectedStore,
     setSheetView,
     setExploreAnchor,
@@ -321,17 +316,6 @@ export default function HomeClient({
     userLocation
   ]);
 
-  /**
-   * 변경 전: 모달 grant 직후 requestLocation 만 호출 → 위치 권한 grant 가 일어나면
-   *          useEffect[permission, userLocation, mapCenterOverride] 가 manualCenter 를 갱신해야 하는데,
-   *          마커 detail/검색 결과 선택 등으로 mapCenterOverride/exploreAnchor 가 살아 있으면
-   *          `!mapCenterOverride` 가드에 막혀 center 가 그대로 → 사용자 보고: "허용해도 이동 안 함".
-   * 변경 후: grant 직전에 명시적으로 selectedStore/sheetView/exploreAnchor/mapCenterOverride 를 reset.
-   *          - userLocation 이 비동기로 들어오면 useEffect 가 setManualCenter + centerVersion++ 실행.
-   *          - 이미 위치를 가지고 있다면 즉시 manualCenter 도 동기로 이동시켜 lazy mount /
-   *            geolocation 응답 지연 사이의 갭에서도 사용자가 곧바로 위치 변경을 체감.
-   *          UI/상호작용 동일 (모달은 사용자가 명시적으로 띄운 상태이므로 reset 이 의도와 일치).
-   */
   const handleLocationPermissionAllow = useCallback(() => {
     setLocationModalOpen(false);
     keepSelectedOutsideListRef.current = false;
@@ -353,7 +337,10 @@ export default function HomeClient({
       router.replace("/", { scroll: false });
     }
   }, [router, searchParams, setSheetView]);
-  const handleOpenSearch = useCallback(() => setSearchOpen(true), [setSearchOpen]);
+  const handleOpenSearch = useCallback(() => {
+    stopFollowingLocation();
+    setSearchOpen(true);
+  }, [setSearchOpen, stopFollowingLocation]);
   const handleCloseSearch = useCallback(() => setSearchOpen(false), [setSearchOpen]);
   const handleCloseLocationModal = useCallback(() => setLocationModalOpen(false), [setLocationModalOpen]);
 
@@ -365,24 +352,6 @@ export default function HomeClient({
     const t = window.setTimeout(() => setShowGeoProgressUi(true), 200);
     return () => window.clearTimeout(t);
   }, [permission]);
-
-  useEffect(() => {
-    if (permission !== "granted" || !userLocation || mapCenterOverride) return;
-
-    const apply = () => {
-      setManualCenter(userLocation);
-      setCenterVersion((v) => v + 1);
-    };
-
-    const onFirstIdle = () => apply();
-    window.addEventListener(KAKAO_MAP_FIRST_IDLE_EVENT, onFirstIdle, { once: true });
-    const fallback = window.setTimeout(apply, 2000);
-
-    return () => {
-      window.removeEventListener(KAKAO_MAP_FIRST_IDLE_EVENT, onFirstIdle);
-      window.clearTimeout(fallback);
-    };
-  }, [permission, userLocation, mapCenterOverride]);
 
   useEffect(() => {
     if (!selectedStore) return;
@@ -427,13 +396,16 @@ export default function HomeClient({
       <div className="fixed inset-y-0 left-0 right-0 z-0 flex h-[100dvh] justify-center">
         <div className="relative h-full min-h-0 w-full max-w-md">
           <div
+            onPointerDownCapture={stopFollowingLocation}
+            onWheelCapture={stopFollowingLocation}
             className={`absolute inset-0 z-0 ${sheetBlocksMapPointer ? "pointer-events-none" : ""}`}
           >
             <HomeMapStage
               kakaoLoading={isLoading}
               center={center}
               centerVersion={centerVersion}
-              preferredMapLevel={exploreAnchor != null ? 6 : 5}
+              preferredMapLevel={exploreAnchor != null ? 6 : homeLevel}
+              nearbyFocus={nearest}
               /**
                * 변경 전: `loading ? [] : mapStores` 로 백그라운드 갱신 중에도 마커를 빈 배열로 강제 →
                *         새로고침 직후 SSR 데이터가 보이다가 두 번째 fetch 가 시작되면 마커 일제히 사라짐.

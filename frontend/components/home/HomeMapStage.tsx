@@ -11,6 +11,7 @@ type Props = {
   center: LatLng;
   centerVersion: number;
   preferredMapLevel: number | null;
+  nearbyFocus?: StoreData;
   stores: StoreData[];
   activeFilter: StoreListFilter;
   selectedStoreId?: string | null;
@@ -23,6 +24,7 @@ function HomeMapStageInner({
   center,
   centerVersion,
   preferredMapLevel,
+  nearbyFocus,
   stores,
   activeFilter,
   selectedStoreId,
@@ -35,6 +37,7 @@ function HomeMapStageInner({
         center={center}
         centerVersion={centerVersion}
         preferredMapLevel={preferredMapLevel}
+        nearbyFocus={nearbyFocus}
         stores={stores}
         activeFilter={activeFilter}
         selectedStoreId={selectedStoreId}
