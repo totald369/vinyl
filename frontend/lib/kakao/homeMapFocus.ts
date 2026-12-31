@@ -1,9 +1,9 @@
 import type { LatLng } from "@/lib/types";
 
-// At level 2 a phone shows roughly one block on either side. Allow one
-// extra step when the location dot would otherwise fall outside the map.
+// Keep a tight view in dense areas. Leave more room for the GPS dot when stores are sparse.
 export function getHomeMapLevel(distanceKm?: number): number {
-  return distanceKm != null && distanceKm > 0.1 ? 3 : 2;
+  if (distanceKm == null || distanceKm <= 0.1) return 2;
+  return distanceKm <= 0.22 ? 3 : 4;
 }
 
 /**

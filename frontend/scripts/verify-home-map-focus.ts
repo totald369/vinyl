@@ -18,15 +18,17 @@ const initialStores = [
   store("saved", cookie, 0.01),
   store("live", gps, 0.12)
 ];
-function ListPreview({ location }: { location: LatLng | null }) {
-  const { sortedStores } = useStores(location, { activeFilter: "payBag", initialListCenter: cookie, initialStores });
+function ListPreview({ location, listReference }: { location: LatLng | null; listReference?: LatLng }) {
+  const { sortedStores } = useStores(location, { activeFilter: "payBag", initialListCenter: cookie, initialStores, listReference });
   return sortedStores.map(s => s.id).join(",");
 }
 assert.equal(renderToStaticMarkup(createElement(ListPreview, { location: null })), "saved,live");
 assert.equal(renderToStaticMarkup(createElement(ListPreview, { location: gps })), "live,saved");
+assert.equal(renderToStaticMarkup(createElement(ListPreview, { location: gps, listReference: cookie })), "saved,live");
 assert.equal(getHomeMapLevel(), 2);
 assert.equal(getHomeMapLevel(0.098), 2);
 assert.equal(getHomeMapLevel(0.21), 3);
+assert.equal(getHomeMapLevel(0.35), 4);
 
 const span = { lat: 0.004, lng: 0.002 };
 for (const origin of [null, cookie, DEFAULT_REGION, { lat: 37, lng: 125 }, { lat: 38, lng: 128 }]) {

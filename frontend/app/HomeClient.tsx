@@ -94,6 +94,7 @@ export default function HomeClient({
     mapCenterOverride,
     setMapCenterOverride
   } = useMapCenterController();
+  const [browsingOrigin, setBrowsingOrigin] = useState<LatLng | null>(null);
   const detailOpenInFlightRef = useRef(false);
   const keepSelectedOutsideListRef = useRef(false);
   const handleSelectStoreWithPanRef = useRef<(store: StoreData, fromShort?: boolean) => void>(
@@ -112,7 +113,7 @@ export default function HomeClient({
     loadMoreSearchStores
   } = useStores(userLocation, {
     activeFilter,
-    listReference: exploreAnchor,
+    listReference: exploreAnchor ?? browsingOrigin,
     searchQuery: searchOpen ? searchQuery : "",
     initialStores,
     initialListCenter
@@ -135,18 +136,21 @@ export default function HomeClient({
   }, [selectedStore, sortedStores, sortedStoreIdSet]);
 
   // Keep the search radius and distances anchored to the user, even when framing a store.
-  const center = mapCenterOverride ?? userLocation ?? initialListCenter ?? DEFAULT_REGION;
+  const center = mapCenterOverride ?? browsingOrigin ?? userLocation ?? initialListCenter ?? DEFAULT_REGION;
   const { lat: centerLat, lng: centerLng } = center;
   const isShortLink = Boolean(initialShortCode) || isValidShortCode(searchParams.get("s")?.trim() ?? "");
-  const nearest = !mapCenterOverride && !exploreAnchor && !selectedStore && !isShortLink && centerVersion === 0
-    ? sortedStores[0]
-    : undefined;
-  const homeLevel = getHomeMapLevel(permission === "granted" ? nearest?.distance : undefined);
+  const followingLocation = !browsingOrigin && !mapCenterOverride && !exploreAnchor && !selectedStore;
+  const initialVisit = centerVersion === 0;
+  const closest = sortedStores[0];
+  // An explicit "내 위치" action should always keep the location dot in view.
+  const canFrameStore = initialVisit ? !isShortLink : (closest?.distance ?? Infinity) <= 0.22;
+  const nearest = followingLocation && canFrameStore ? closest : undefined;
+  const homeLevel = getHomeMapLevel(permission === "granted" ? closest?.distance : undefined);
 
-  // Freeze the last requested center. Kakao now owns the camera until an explicit navigation.
+  // A late GPS fix must not swap out the stores under a manually moved map.
   const stopFollowingLocation = useCallback(() => {
-    setMapCenterOverride(center);
-  }, [center, setMapCenterOverride]);
+    if (!mapCenterOverride && !exploreAnchor) setBrowsingOrigin(center);
+  }, [center, mapCenterOverride, exploreAnchor]);
 
   /** 데이터가 있으면 백그라운드 refetch(loading) 중에도 마커·리스트 유지 */
   const listReady = sortedStores.length > 0;
@@ -289,6 +293,7 @@ export default function HomeClient({
     setSelectedStore(null);
     setSheetView("list");
     setExploreAnchor(null);
+    setBrowsingOrigin(null);
     setMapCenterOverride(null);
     setCenterVersion((v) => v + 1);
   }, [
